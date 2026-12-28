@@ -81,6 +81,7 @@ export interface RepoMetadata {
   topics: string[];
   updatedAt: string;
   htmlUrl: string;
+  isPrivate?: boolean;
 }
 
 export interface DependencyEntry {
@@ -180,6 +181,95 @@ export interface AIComparisonInsight {
   recommendation: string;
 }
 
+export interface MergedDependencyItem {
+  name: string;
+  version: string;
+  altVersion?: string;
+  source: DependencyEntry['source'];
+  manifest: string;
+  origin: 'A' | 'B' | 'shared';
+  conflictStatus: 'none' | 'aligned' | 'review';
+  resolutionNote: string;
+}
+
+export interface MergedModulePlan {
+  name: string;
+  targetPath: string;
+  origin: 'A' | 'B' | 'merged';
+  fileCountA: number;
+  fileCountB: number;
+  extensions: string[];
+  collisionStrategy: string;
+}
+
+export interface MergedManifestArtifact {
+  filename: string;
+  language: 'json' | 'text' | 'toml' | 'yaml';
+  content: string;
+  note: string;
+}
+
+export interface MergedBlueprintData {
+  allLanguages: string[];
+  allConfigs: { name: string; origin: 'A' | 'B' | 'shared' }[];
+  hasTests: boolean;
+  hasDocker: boolean;
+  hasCi: boolean;
+  isPolyglot: boolean;
+  mergedDeps: MergedDependencyItem[];
+  depConflictCount: number;
+  mergedModules: MergedModulePlan[];
+  moduleCollisionCount: number;
+  manifests: MergedManifestArtifact[];
+  retentionStats: {
+    depsAPreserved: number;
+    depsATotal: number;
+    depsBPreserved: number;
+    depsBTotal: number;
+    modulesAPreserved: number;
+    modulesATotal: number;
+    modulesBPreserved: number;
+    modulesBTotal: number;
+  };
+}
+
+export interface AIMergeBlueprint {
+  unifiedTitle: string;
+  visionStatement: string;
+  architectureStrategy: string;
+  preservedSkills: {
+    name: string;
+    source: 'A' | 'B' | 'hybrid';
+    category: string;
+    description: string;
+    modulePath: string;
+    integrationNote: string;
+  }[];
+  unifiedModules: {
+    path: string;
+    origin: 'A' | 'B' | 'merged' | 'bridge';
+    purpose: string;
+    preservedCapabilities: string;
+  }[];
+  conflictResolutions: {
+    topic: string;
+    issue: string;
+    resolution: string;
+    preservesAll: boolean;
+  }[];
+  integrationBridges: {
+    name: string;
+    connects: string;
+    mechanism: string;
+  }[];
+  roadmapSteps: {
+    phase: string;
+    title: string;
+    tasks: string[];
+  }[];
+  verificationChecklist: string[];
+}
+
 export interface ComparisonHistoryItem {
   id: string;
   repoAName: string;
@@ -188,6 +278,7 @@ export interface ComparisonHistoryItem {
   snapshotB: RepoSnapshot;
   diff: ComparisonDiffData;
   aiInsight: AIComparisonInsight | null;
+  aiMerge?: AIMergeBlueprint | null;
   date: Date;
 }
 

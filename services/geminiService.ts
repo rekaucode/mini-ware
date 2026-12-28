@@ -4,7 +4,15 @@
 */
 
 import { GoogleGenAI, Type, Modality } from "../genaiProxy";
-import { RepoFileTree, Citation, RepoSnapshot, ComparisonDiffData, AIComparisonInsight } from '../types';
+import {
+  RepoFileTree,
+  Citation,
+  RepoSnapshot,
+  ComparisonDiffData,
+  AIComparisonInsight,
+  MergedBlueprintData,
+  AIMergeBlueprint,
+} from '../types';
 
 // Helper to ensure we always get the freshest key from the environment
 // immediately before a call.
@@ -405,7 +413,7 @@ export async function compareRepositoriesWithAI(
 Repository Telemetry:
 ${JSON.stringify(payload, null, 2)}
 
-Produce a concise, deeply technical comparison highlighting differences in:
+Produce a concise, deeply technical comparison in Bahasa Indonesia (keep technical identifiers, package names, and paths intact) highlighting differences in:
 1. Technology stack & tooling (runtimes, languages, build/test/CI setup)
 2. Dependencies (shared vs divergent libraries, version drift risks, dependency footprint)
 3. Module layout & architecture pattern (directory organization, modularity, separation of concerns)
@@ -502,6 +510,183 @@ Produce a concise, deeply technical comparison highlighting differences in:
     },
     tradeoffs: Array.isArray(parsed.tradeoffs) ? parsed.tradeoffs : [],
     recommendation: parsed.recommendation || '',
+  };
+}
+
+export async function generateMergedSkillBlueprint(
+  snapshotA: RepoSnapshot,
+  snapshotB: RepoSnapshot,
+  diff: ComparisonDiffData,
+  merged: MergedBlueprintData,
+  language: string = 'Indonesian'
+): Promise<AIMergeBlueprint> {
+  const ai = getAiClient();
+
+  const payload = {
+    repoA: {
+      fullName: snapshotA.metadata.fullName,
+      description: snapshotA.metadata.description || '(none)',
+      language: snapshotA.metadata.language || 'Unknown',
+      topics: snapshotA.metadata.topics,
+      manifests: snapshotA.manifestSources,
+      topLanguages: snapshotA.languageBreakdown.slice(0, 6).map(l => `${l.label} (${l.percentage}%)`),
+      modules: snapshotA.modules.slice(0, 15).map(m => `${m.path} (${m.fileCount} files)`),
+      keyDependencies: snapshotA.dependencies.slice(0, 35).map(d => `${d.name}@${d.version}`),
+      flags: { hasTests: snapshotA.hasTests, hasDocker: snapshotA.hasDocker, hasCi: snapshotA.hasCi },
+    },
+    repoB: {
+      fullName: snapshotB.metadata.fullName,
+      description: snapshotB.metadata.description || '(none)',
+      language: snapshotB.metadata.language || 'Unknown',
+      topics: snapshotB.metadata.topics,
+      manifests: snapshotB.manifestSources,
+      topLanguages: snapshotB.languageBreakdown.slice(0, 6).map(l => `${l.label} (${l.percentage}%)`),
+      modules: snapshotB.modules.slice(0, 15).map(m => `${m.path} (${m.fileCount} files)`),
+      keyDependencies: snapshotB.dependencies.slice(0, 35).map(d => `${d.name}@${d.version}`),
+      flags: { hasTests: snapshotB.hasTests, hasDocker: snapshotB.hasDocker, hasCi: snapshotB.hasCi },
+    },
+    mergeFacts: {
+      isPolyglot: merged.isPolyglot,
+      totalMergedDeps: merged.mergedDeps.length,
+      depConflicts: merged.mergedDeps
+        .filter(d => d.conflictStatus !== 'none')
+        .slice(0, 20)
+        .map(d => `${d.name}: ${d.version} vs ${d.altVersion || d.version} (${d.conflictStatus})`),
+      sharedModuleCollisions: diff.sharedModules.slice(0, 15).map(m => `${m.name} (A:${m.countA}, B:${m.countB})`),
+      onlyAModules: diff.onlyAModules.slice(0, 12).map(m => m.name),
+      onlyBModules: diff.onlyBModules.slice(0, 12).map(m => m.name),
+      allLanguages: merged.allLanguages,
+    },
+  };
+
+  const prompt = `You are a Principal Systems & Integration Architect tasked with performing a LOSSLESS FUSION (100% capability retention) of two GitHub repositories into ONE unified system.
+
+CRITICAL NON-NEGOTIABLE RULE:
+- Do NOT drop, remove, reduce, downgrade, or limit ANY skill, feature, capability, module, or ecosystem from EITHER Repository A or Repository B.
+- Whenever there is a conflict (version drift, folder name collision, different runtime/language, overlapping framework), SOLVE it via clean engineering patterns (adapters, bridge APIs, namespacing, monorepo workspaces, dual-service orchestration, version alignment) so 100% of both repositories remain fully functional and work together seamlessly.
+- Also highlight valuable HYBRID capabilities unlocked by combining both repos together.
+- Ground every claim strictly in the real telemetry provided below.
+- Write all human-readable descriptions in ${language}. Keep directory paths, package names, and technical identifiers intact.
+
+Repository Telemetry:
+${JSON.stringify(payload, null, 2)}
+
+Generate a complete, actionable unified blueprint in the required JSON schema.`;
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-3-flash-preview',
+    contents: {
+      parts: [{ text: prompt }],
+    },
+    config: {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          unifiedTitle: { type: Type.STRING },
+          visionStatement: { type: Type.STRING },
+          architectureStrategy: { type: Type.STRING },
+          preservedSkills: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                name: { type: Type.STRING },
+                source: { type: Type.STRING, enum: ['A', 'B', 'hybrid'] },
+                category: { type: Type.STRING },
+                description: { type: Type.STRING },
+                modulePath: { type: Type.STRING },
+                integrationNote: { type: Type.STRING },
+              },
+              required: ['name', 'source', 'category', 'description', 'modulePath', 'integrationNote'],
+            },
+          },
+          unifiedModules: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                path: { type: Type.STRING },
+                origin: { type: Type.STRING, enum: ['A', 'B', 'merged', 'bridge'] },
+                purpose: { type: Type.STRING },
+                preservedCapabilities: { type: Type.STRING },
+              },
+              required: ['path', 'origin', 'purpose', 'preservedCapabilities'],
+            },
+          },
+          conflictResolutions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                topic: { type: Type.STRING },
+                issue: { type: Type.STRING },
+                resolution: { type: Type.STRING },
+                preservesAll: { type: Type.BOOLEAN },
+              },
+              required: ['topic', 'issue', 'resolution', 'preservesAll'],
+            },
+          },
+          integrationBridges: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                name: { type: Type.STRING },
+                connects: { type: Type.STRING },
+                mechanism: { type: Type.STRING },
+              },
+              required: ['name', 'connects', 'mechanism'],
+            },
+          },
+          roadmapSteps: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                phase: { type: Type.STRING },
+                title: { type: Type.STRING },
+                tasks: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: ['phase', 'title', 'tasks'],
+            },
+          },
+          verificationChecklist: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
+        },
+        required: [
+          'unifiedTitle',
+          'visionStatement',
+          'architectureStrategy',
+          'preservedSkills',
+          'unifiedModules',
+          'conflictResolutions',
+          'integrationBridges',
+          'roadmapSteps',
+          'verificationChecklist',
+        ],
+      },
+    },
+  });
+
+  const rawText = (response.text || '').trim();
+  if (!rawText) {
+    throw new Error('Empty response received from AI fusion engine.');
+  }
+
+  const parsed = JSON.parse(rawText) as Partial<AIMergeBlueprint>;
+  return {
+    unifiedTitle: parsed.unifiedTitle || `${snapshotA.metadata.repo} + ${snapshotB.metadata.repo} Unified`,
+    visionStatement: parsed.visionStatement || '',
+    architectureStrategy: parsed.architectureStrategy || '',
+    preservedSkills: Array.isArray(parsed.preservedSkills) ? parsed.preservedSkills : [],
+    unifiedModules: Array.isArray(parsed.unifiedModules) ? parsed.unifiedModules : [],
+    conflictResolutions: Array.isArray(parsed.conflictResolutions) ? parsed.conflictResolutions : [],
+    integrationBridges: Array.isArray(parsed.integrationBridges) ? parsed.integrationBridges : [],
+    roadmapSteps: Array.isArray(parsed.roadmapSteps) ? parsed.roadmapSteps : [],
+    verificationChecklist: Array.isArray(parsed.verificationChecklist) ? parsed.verificationChecklist : [],
   };
 }
 

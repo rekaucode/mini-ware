@@ -6,13 +6,15 @@
 import React, { useState } from 'react';
 import { generateArticleInfographic } from '../services/geminiService';
 import { Citation, ArticleHistoryItem } from '../types';
-import { Link, Loader2, Download, Sparkles, AlertCircle, Palette, Globe, ExternalLink, BookOpen, Clock, Maximize } from 'lucide-react';
+import { Link, Loader2, Download, Sparkles, AlertCircle, Palette, Globe, ExternalLink, BookOpen, Clock, Maximize, Trash2 } from 'lucide-react';
 import { LoadingState } from './LoadingState';
 import ImageViewer from './ImageViewer';
 
 interface ArticleToInfographicProps {
     history: ArticleHistoryItem[];
     onAddToHistory: (item: ArticleHistoryItem) => void;
+    onDeleteHistory: (id: string) => void;
+    onClearHistory: () => void;
 }
 
 const SKETCH_STYLES = [
@@ -41,10 +43,10 @@ const LANGUAGES = [
   { label: "Chinese (China)", value: "Chinese" },
 ];
 
-const ArticleToInfographic: React.FC<ArticleToInfographicProps> = ({ history, onAddToHistory }) => {
+const ArticleToInfographic: React.FC<ArticleToInfographicProps> = ({ history, onAddToHistory, onDeleteHistory, onClearHistory }) => {
   const [urlInput, setUrlInput] = useState('');
   const [selectedStyle, setSelectedStyle] = useState(SKETCH_STYLES[0]);
-  const [selectedLanguage, setSelectedLanguage] = useState(LANGUAGES[0].value);
+  const [selectedLanguage, setSelectedLanguage] = useState("Indonesian");
   const [customStyle, setCustomStyle] = useState('');
   const [loading, setLoading] = useState(false);
   const [imageData, setImageData] = useState<string | null>(null);
@@ -80,31 +82,31 @@ const ArticleToInfographic: React.FC<ArticleToInfographicProps> = ({ history, on
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!urlInput.trim()) {
-        setError("Please provide a valid URL.");
+        setError("Masukkan URL artikel yang valid.");
         return;
     }
-    
+
     setLoading(true);
     setError(null);
     setImageData(null);
     setCitations([]);
-    setLoadingStage('INITIALIZING...');
+    setLoadingStage('MEMULAI ANALISIS...');
 
     try {
       const styleToUse = selectedStyle === 'Custom' ? customStyle : selectedStyle;
       const { imageData: resultImage, citations: resultCitations } = await generateArticleInfographic(urlInput, styleToUse, (stage) => {
           setLoadingStage(stage);
       }, selectedLanguage);
-      
+
       if (resultImage) {
           setImageData(resultImage);
           setCitations(resultCitations);
           addToHistory(urlInput, resultImage, resultCitations);
       } else {
-          throw new Error("Failed to generate infographic image. The URL might be inaccessible.");
+          throw new Error("Gagal membuat gambar infografis. URL mungkin tidak dapat diakses.");
       }
     } catch (err: any) {
-      setError(err.message || "An unexpected error occurred.");
+      setError(err.message || "Terjadi kesalahan tak terduga.");
     } finally {
       setLoading(false);
       setLoadingStage('');
@@ -122,13 +124,13 @@ const ArticleToInfographic: React.FC<ArticleToInfographicProps> = ({ history, on
           />
       )}
 
-      {/* Hero Section */}
+      {/* Bagian Hero */}
       <div className="text-center max-w-3xl mx-auto space-y-6">
         <h2 className="text-5xl md:text-6xl font-extrabold tracking-tight text-transparent bg-clip-text bg-gradient-to-b from-emerald-200 via-teal-200 to-slate-500 font-sans">
-          Site<span className="text-emerald-400">Sketch</span>.
+          Sketsa <span className="text-emerald-400">Artikel</span>.
         </h2>
         <p className="text-slate-400 text-lg md:text-xl font-light tracking-wide">
-          Turn any article, documentation page, or blog post into a stunning, easy-to-digest infographic.
+          Ubah artikel, halaman dokumentasi, atau tulisan blog menjadi infografis yang jelas dan mudah dipahami.
         </p>
       </div>
 
@@ -137,14 +139,14 @@ const ArticleToInfographic: React.FC<ArticleToInfographicProps> = ({ history, on
          <form onSubmit={handleGenerate} className="space-y-8">
             <div className="space-y-4">
                 <label className="text-xs text-emerald-400 font-mono tracking-wider flex items-center gap-2">
-                    <Link className="w-4 h-4" /> SOURCE_URL
+                    <Link className="w-4 h-4" /> URL_SUMBER
                 </label>
                 <div className="relative">
                     <input
                         type="url"
                         value={urlInput}
                         onChange={(e) => setUrlInput(e.target.value)}
-                        placeholder="https://example.com/interesting-article"
+                        placeholder="https://contoh.com/artikel-menarik"
                         className="w-full bg-slate-950/50 border border-white/10 rounded-2xl px-6 py-5 text-lg text-slate-200 placeholder:text-slate-600 focus:ring-1 focus:ring-emerald-500/50 focus:border-emerald-500/50 font-mono transition-all shadow-inner"
                     />
                     <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-700">
@@ -153,12 +155,10 @@ const ArticleToInfographic: React.FC<ArticleToInfographicProps> = ({ history, on
                 </div>
             </div>
 
-            {/* Style & Language Controls */}
             <div className="grid md:grid-cols-2 gap-6">
-                {/* Style Selector */}
                 <div className="space-y-4">
                      <label className="text-xs text-emerald-400 font-mono tracking-wider flex items-center gap-2">
-                        <Palette className="w-4 h-4" /> ARTISTIC_STYLE
+                        <Palette className="w-4 h-4" /> GAYA_VISUAL
                     </label>
                     <div className="grid grid-cols-2 gap-2">
                         {SKETCH_STYLES.map(style => (
@@ -167,8 +167,8 @@ const ArticleToInfographic: React.FC<ArticleToInfographicProps> = ({ history, on
                                 type="button"
                                 onClick={() => setSelectedStyle(style)}
                                 className={`py-2 px-2 rounded-xl font-mono text-[11px] transition-all border whitespace-nowrap truncate ${
-                                    selectedStyle === style 
-                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' 
+                                    selectedStyle === style
+                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
                                     : 'bg-slate-900/50 text-slate-500 border-white/5 hover:border-white/10 hover:text-slate-300'
                                 }`}
                             >
@@ -177,20 +177,19 @@ const ArticleToInfographic: React.FC<ArticleToInfographicProps> = ({ history, on
                         ))}
                     </div>
                      {selectedStyle === 'Custom' && (
-                         <input 
-                            type="text" 
+                         <input
+                            type="text"
                             value={customStyle}
                             onChange={(e) => setCustomStyle(e.target.value)}
-                            placeholder="Describe custom style..."
+                            placeholder="Jelaskan gaya visual kustom..."
                             className="w-full bg-slate-950/50 border border-white/10 rounded-xl px-4 py-2 text-sm text-slate-200 placeholder:text-slate-600 focus:ring-1 focus:ring-emerald-500/50 focus:border-emerald-500/50 font-mono transition-all"
                          />
                      )}
                 </div>
 
-                 {/* Language Selector - CSS Fixed for wrapping */}
                  <div className="space-y-4 min-w-0">
                      <label className="text-xs text-emerald-400 font-mono tracking-wider flex items-center gap-2">
-                        <Globe className="w-4 h-4" /> OUTPUT_LANGUAGE
+                        <Globe className="w-4 h-4" /> BAHASA_KELUARAN
                     </label>
                     <div className="relative w-full min-w-0">
                         <select
@@ -217,7 +216,7 @@ const ArticleToInfographic: React.FC<ArticleToInfographicProps> = ({ history, on
                 className="w-full py-5 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 text-emerald-300 rounded-2xl font-bold transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-3 font-mono text-base tracking-wider hover:shadow-neon-emerald"
             >
                 {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : <Sparkles className="w-5 h-5" />}
-                {loading ? "PROCESSING..." : "GENERATE_INFOGRAPHIC"}
+                {loading ? "MEMPROSES..." : "BUAT_INFOGRAFIS"}
             </button>
          </form>
       </div>
@@ -230,7 +229,7 @@ const ArticleToInfographic: React.FC<ArticleToInfographicProps> = ({ history, on
       )}
 
       {loading && (
-        <LoadingState message={loadingStage || 'READING_CONTENT'} type="article" />
+        <LoadingState message={loadingStage || 'MEMBACA_KONTEN'} type="article" />
       )}
 
       {/* Result Section */}
@@ -238,18 +237,18 @@ const ArticleToInfographic: React.FC<ArticleToInfographicProps> = ({ history, on
         <div className="glass-panel rounded-3xl p-1.5 animate-in fade-in slide-in-from-bottom-8 duration-1000">
             <div className="px-6 py-4 flex items-center justify-between border-b border-white/5 mb-1.5 bg-slate-950/30 rounded-t-2xl">
                 <h3 className="text-sm font-bold text-white flex items-center gap-2 font-mono uppercase tracking-wider">
-                  <Sparkles className="w-4 h-4 text-emerald-400" /> Generated_Result
+                  <Sparkles className="w-4 h-4 text-emerald-400" /> Hasil_Infografis
                 </h3>
                 <div className="flex items-center gap-2">
-                    <button 
-                        onClick={() => setFullScreenImage({src: `data:image/png;base64,${imageData}`, alt: "Article Sketch"})}
+                    <button
+                        onClick={() => setFullScreenImage({src: `data:image/png;base64,${imageData}`, alt: "Sketsa Artikel"})}
                         className="text-xs flex items-center gap-2 text-slate-400 hover:text-white transition-colors font-mono p-1.5 rounded-lg hover:bg-white/10"
-                        title="Full Screen"
+                        title="Layar Penuh"
                     >
                         <Maximize className="w-4 h-4" />
                     </button>
-                    <a href={`data:image/png;base64,${imageData}`} download="site-sketch.png" className="text-xs flex items-center gap-2 text-emerald-300 hover:text-emerald-200 transition-colors font-mono bg-emerald-500/10 px-4 py-2 rounded-xl border border-emerald-500/20 font-bold">
-                        <Download className="w-4 h-4" /> DOWNLOAD_PNG
+                    <a href={`data:image/png;base64,${imageData}`} download="sketsa-artikel.png" className="text-xs flex items-center gap-2 text-emerald-300 hover:text-emerald-200 transition-colors font-mono bg-emerald-500/10 px-4 py-2 rounded-xl border border-emerald-500/20 font-bold">
+                        <Download className="w-4 h-4" /> UNDUH_PNG
                     </a>
                 </div>
             </div>
@@ -268,9 +267,9 @@ const ArticleToInfographic: React.FC<ArticleToInfographicProps> = ({ history, on
                         </div>
                         <div>
                             <h4 className="text-sm font-bold text-white tracking-wide font-mono">
-                                Grounding Sources
+                                Sumber Referensi
                             </h4>
-                            <p className="text-[10px] text-slate-500 font-mono">Verified citations from analysis</p>
+                            <p className="text-[10px] text-slate-500 font-mono">Sitasi terverifikasi dari analisis</p>
                         </div>
                     </div>
                     
@@ -317,31 +316,58 @@ const ArticleToInfographic: React.FC<ArticleToInfographicProps> = ({ history, on
         </div>
       )}
       
-      {/* History Section */}
+      {/* Riwayat Permanen */}
       {history.length > 0 && (
-          <div className="pt-12 border-t border-white/5 animate-in fade-in">
-              <div className="flex items-center gap-2 mb-6 text-slate-400">
-                  <Clock className="w-4 h-4" />
-                  <h3 className="text-sm font-mono uppercase tracking-wider">Recent Sketches</h3>
-              </div>
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-                  {history.map((item) => (
-                      <button 
-                        key={item.id}
-                        onClick={() => loadFromHistory(item)}
-                        className="group bg-slate-900/50 border border-white/5 hover:border-emerald-500/50 rounded-xl overflow-hidden text-left transition-all hover:shadow-neon-emerald"
-                      >
-                          <div className="aspect-video relative overflow-hidden bg-slate-950">
-                              <img src={`data:image/png;base64,${item.imageData}`} alt={item.title} className="w-full h-full object-cover opacity-70 group-hover:opacity-100 transition-opacity" />
-                          </div>
-                          <div className="p-3">
-                              <p className="text-xs font-bold text-white truncate font-mono">{item.title}</p>
-                              <p className="text-[10px] text-slate-500 mt-1 truncate">{new URL(item.url).hostname}</p>
-                          </div>
-                      </button>
-                  ))}
-              </div>
+        <div className="pt-12 border-t border-white/5 animate-in fade-in">
+          <div className="flex items-center justify-between gap-2 mb-6">
+            <div className="flex items-center gap-2 text-slate-400">
+              <Clock className="w-4 h-4" />
+              <h3 className="text-sm font-mono uppercase tracking-wider">Riwayat Sketsa ({history.length})</h3>
+            </div>
+            <button
+              type="button"
+              onClick={onClearHistory}
+              className="text-xs font-mono text-slate-500 hover:text-red-300 inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Hapus Semua
+            </button>
           </div>
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+            {history.map((item) => {
+              let host = item.url;
+              try { host = new URL(item.url).hostname; } catch {}
+              return (
+                <div
+                  key={item.id}
+                  className="group relative bg-slate-900/50 border border-white/5 hover:border-emerald-500/50 rounded-xl overflow-hidden text-left transition-all hover:shadow-neon-emerald"
+                >
+                  <button
+                    type="button"
+                    onClick={() => loadFromHistory(item)}
+                    className="w-full text-left"
+                  >
+                    <div className="aspect-video relative overflow-hidden bg-slate-950">
+                      <img src={`data:image/png;base64,${item.imageData}`} alt={item.title} className="w-full h-full object-cover opacity-70 group-hover:opacity-100 transition-opacity" />
+                    </div>
+                    <div className="p-3">
+                      <p className="text-xs font-bold text-white truncate font-mono">{item.title}</p>
+                      <p className="text-[10px] text-slate-500 mt-1 truncate">{host}</p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteHistory(item.id)}
+                    title="Hapus riwayat"
+                    aria-label="Hapus riwayat"
+                    className="absolute top-2 right-2 p-1.5 rounded-lg bg-slate-950/80 text-slate-400 hover:text-red-300 hover:bg-red-500/20 border border-white/10 transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       )}
     </div>
   );

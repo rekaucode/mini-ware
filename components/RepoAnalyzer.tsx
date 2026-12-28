@@ -7,7 +7,7 @@ import React, { useState } from 'react';
 import { fetchRepoFileTree } from '../services/githubService';
 import { generateInfographic } from '../services/geminiService';
 import { RepoFileTree, ViewMode, RepoHistoryItem } from '../types';
-import { AlertCircle, Loader2, Layers, Box, Download, Sparkles, Command, Palette, Globe, Clock, Maximize, KeyRound } from 'lucide-react';
+import { AlertCircle, Loader2, Layers, Box, Download, Sparkles, Command, Palette, Globe, Clock, Maximize, KeyRound, Trash2 } from 'lucide-react';
 import { LoadingState } from './LoadingState';
 import ImageViewer from './ImageViewer';
 
@@ -15,6 +15,8 @@ interface RepoAnalyzerProps {
   onNavigate: (mode: ViewMode, data?: any) => void;
   history: RepoHistoryItem[];
   onAddToHistory: (item: RepoHistoryItem) => void;
+  onDeleteHistory: (id: string) => void;
+  onClearHistory: () => void;
 }
 
 const FLOW_STYLES = [
@@ -43,10 +45,10 @@ const LANGUAGES = [
   { label: "Chinese (China)", value: "Chinese" },
 ];
 
-const RepoAnalyzer: React.FC<RepoAnalyzerProps> = ({ onNavigate, history, onAddToHistory }) => {
+const RepoAnalyzer: React.FC<RepoAnalyzerProps> = ({ onNavigate, history, onAddToHistory, onDeleteHistory, onClearHistory }) => {
   const [repoInput, setRepoInput] = useState('');
   const [selectedStyle, setSelectedStyle] = useState(FLOW_STYLES[0]);
-  const [selectedLanguage, setSelectedLanguage] = useState(LANGUAGES[0].value);
+  const [selectedLanguage, setSelectedLanguage] = useState("Indonesian");
   const [customStyle, setCustomStyle] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -112,30 +114,30 @@ const RepoAnalyzer: React.FC<RepoAnalyzerProps> = ({ onNavigate, history, onAddT
 
     const repoDetails = parseRepoInput(repoInput);
     if (!repoDetails) {
-      setError('Invalid format. Use "owner/repo" or a full GitHub URL.');
+      setError('Format tidak valid. Gunakan "owner/repo" atau URL GitHub lengkap.');
       return;
     }
 
     setLoading(true);
     setCurrentRepoName(repoDetails.repo);
     try {
-      setLoadingStage('CONNECTING TO GITHUB');
+      setLoadingStage('MENGHUBUNGI GITHUB');
       const fileTree = await fetchRepoFileTree(repoDetails.owner, repoDetails.repo);
 
-      if (fileTree.length === 0) throw new Error('No relevant code files found in this repository.');
+      if (fileTree.length === 0) throw new Error('Tidak ditemukan file kode yang relevan di repositori ini.');
       setCurrentFileTree(fileTree);
 
-      setLoadingStage('ANALYZING STRUCTURE & GENERATING');
-      
+      setLoadingStage('MENGANALISIS STRUKTUR & MERENDER');
+
       const styleToUse = selectedStyle === 'Custom' ? customStyle : selectedStyle;
 
       const infographicBase64 = await generateInfographic(repoDetails.repo, fileTree, styleToUse, false, selectedLanguage);
-      
+
       if (infographicBase64) {
         setInfographicData(infographicBase64);
         addToHistory(repoDetails.repo, infographicBase64, false, styleToUse);
       } else {
-          throw new Error("Failed to generate visual.");
+        throw new Error('Gagal membuat visual diagram.');
       }
 
     } catch (err: any) {
@@ -189,13 +191,13 @@ const RepoAnalyzer: React.FC<RepoAnalyzerProps> = ({ onNavigate, history, onAddT
           />
       )}
 
-      {/* Hero Section */}
+      {/* Bagian Hero */}
       <div className="text-center max-w-3xl mx-auto space-y-6">
         <h2 className="text-4xl md:text-6xl font-extrabold tracking-tight text-transparent bg-clip-text bg-gradient-to-b from-white via-slate-200 to-slate-500 font-sans leading-tight">
-          Codebase <span className="text-violet-400">Intelligence</span>.
+          Analisis <span className="text-violet-400">Repositori</span>.
         </h2>
         <p className="text-slate-400 text-lg md:text-xl font-light tracking-wide">
-          Turn any repository into a fully analyzed, interactive architectural blueprint.
+          Ubah repositori GitHub menjadi cetak biru arsitektur visual 2D dan 3D secara instan.
         </p>
       </div>
 
@@ -203,34 +205,32 @@ const RepoAnalyzer: React.FC<RepoAnalyzerProps> = ({ onNavigate, history, onAddT
       <div className="max-w-xl mx-auto relative z-10">
         <form onSubmit={handleAnalyze} className="glass-panel rounded-2xl p-2 transition-all focus-within:ring-1 focus-within:ring-violet-500/50 focus-within:border-violet-500/50">
           <div className="flex items-center">
-             <div className="pl-3 text-slate-500">
-                <Command className="w-5 h-5" />
-             </div>
-             <input
-                type="text"
-                value={repoInput}
-                onChange={(e) => setRepoInput(e.target.value)}
-                placeholder="owner/repository"
-                className="w-full bg-transparent border-none text-white placeholder:text-slate-600 focus:ring-0 text-lg px-4 py-2 font-mono"
-              />
-              <div className="pr-2">
-                <button
+            <div className="pl-3 text-slate-500">
+              <Command className="w-5 h-5" />
+            </div>
+            <input
+              type="text"
+              value={repoInput}
+              onChange={(e) => setRepoInput(e.target.value)}
+              placeholder="owner/repository"
+              className="w-full bg-transparent border-none text-white placeholder:text-slate-600 focus:ring-0 text-lg px-4 py-2 font-mono"
+            />
+            <div className="pr-2">
+              <button
                 type="submit"
                 disabled={loading || !repoInput.trim()}
                 className="px-4 py-2 bg-white/10 hover:bg-white/20 text-white rounded-lg font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 border border-white/10 font-mono text-sm"
-                >
-                {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : "RUN_ANALYSIS"}
-                </button>
-             </div>
+              >
+                {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : "ANALISIS"}
+              </button>
+            </div>
           </div>
 
-          {/* Controls: Style and Language */}
           <div className="mt-2 pt-2 border-t border-white/5 px-3 pb-1 space-y-3">
-             {/* Style Selector */}
-             <div className="flex items-center gap-3 overflow-x-auto no-scrollbar">
-                 <div className="flex items-center gap-1.5 text-slate-500 font-mono text-[10px] uppercase tracking-wider shrink-0">
-                     <Palette className="w-3 h-3" /> Style:
-                 </div>
+            <div className="flex items-center gap-3 overflow-x-auto no-scrollbar">
+              <div className="flex items-center gap-1.5 text-slate-500 font-mono text-[10px] uppercase tracking-wider shrink-0">
+                <Palette className="w-3 h-3" /> Gaya:
+              </div>
                  <div className="flex gap-2">
                      {FLOW_STYLES.map(style => (
                          <button
@@ -271,7 +271,7 @@ const RepoAnalyzer: React.FC<RepoAnalyzerProps> = ({ onNavigate, history, onAddT
                       type="text" 
                       value={customStyle}
                       onChange={(e) => setCustomStyle(e.target.value)}
-                      placeholder="Custom style..."
+                      placeholder="Gaya kustom..."
                       className="flex-1 min-w-[120px] bg-slate-950/50 border border-white/10 rounded-lg px-3 py-1 text-xs text-slate-200 placeholder:text-slate-600 focus:ring-1 focus:ring-violet-500/50 focus:border-violet-500/50 font-mono transition-all"
                    />
                )}
@@ -308,70 +308,69 @@ const RepoAnalyzer: React.FC<RepoAnalyzerProps> = ({ onNavigate, history, onAddT
               <div className="glass-panel rounded-3xl p-1.5">
                  <div className="px-4 py-3 flex flex-wrap items-center justify-between border-b border-white/5 mb-1.5 gap-2">
                     <h3 className="text-sm font-bold text-white flex items-center gap-2 font-mono uppercase tracking-wider">
-                      <Layers className="w-4 h-4 text-violet-400" /> Flow_Diagram
+                      <Layers className="w-4 h-4 text-violet-400" /> Diagram_Alur_2D
                     </h3>
                     <div className="flex items-center gap-2">
-                      <button 
+                      <button
                         onClick={() => setFullScreenImage({src: `data:image/png;base64,${infographicData}`, alt: `${currentRepoName} 2D`})}
                         className="text-xs flex items-center gap-2 text-slate-400 hover:text-white transition-colors font-mono p-1.5 rounded-lg hover:bg-white/10"
-                        title="Full Screen"
+                        title="Layar Penuh"
                       >
                         <Maximize className="w-4 h-4" />
                       </button>
                       <a href={`data:image/png;base64,${infographicData}`} download={`${currentRepoName}-infographic-2d.png`} className="text-xs flex items-center gap-2 text-slate-300 hover:text-white transition-colors font-mono bg-white/5 px-3 py-1.5 rounded-lg hover:bg-white/10 border border-white/10 font-semibold">
-                        <Download className="w-3 h-3" /> Save PNG
+                        <Download className="w-3 h-3" /> Simpan PNG
                       </a>
                     </div>
                 </div>
                 <div className="rounded-2xl overflow-hidden bg-[#eef8fe] relative group border border-slate-200/10">
                     {selectedStyle === "Neon Cyberpunk" && <div className="absolute inset-0 bg-slate-950 pointer-events-none mix-blend-multiply" />}
                     <div className="absolute inset-0 bg-slate-950/10 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none" />
-                    <img src={`data:image/png;base64,${infographicData}`} alt="Repository Flow Diagram" className="w-full h-auto object-cover transition-opacity relative z-10" />
+                    <img src={`data:image/png;base64,${infographicData}`} alt="Diagram Alur Repositori" className="w-full h-auto object-cover transition-opacity relative z-10" />
                 </div>
               </div>
 
-              {/* 3D Infographic Card */}
               <div className="glass-panel rounded-3xl p-1.5 flex flex-col">
                  <div className="px-4 py-3 flex flex-wrap items-center justify-between border-b border-white/5 mb-1.5 shrink-0 gap-2">
                     <h3 className="text-sm font-bold text-slate-300 flex items-center gap-2 font-mono uppercase tracking-wider">
-                      <Box className="w-4 h-4 text-fuchsia-400" /> Holographic_Model
+                      <Box className="w-4 h-4 text-fuchsia-400" /> Model_Holografik_3D
                     </h3>
                     {infographic3DData && (
                       <div className="flex items-center gap-2 animate-in fade-in">
-                        <button 
+                        <button
                             onClick={() => setFullScreenImage({src: `data:image/png;base64,${infographic3DData}`, alt: `${currentRepoName} 3D`})}
                             className="text-xs flex items-center gap-2 text-slate-400 hover:text-white transition-colors font-mono p-1.5 rounded-lg hover:bg-white/10"
-                            title="Full Screen"
+                            title="Layar Penuh"
                         >
                             <Maximize className="w-4 h-4" />
                         </button>
                         <a href={`data:image/png;base64,${infographic3DData}`} download={`${currentRepoName}-infographic-3d.png`} className="text-xs flex items-center gap-2 text-slate-300 hover:text-white transition-colors font-mono bg-white/5 px-3 py-1.5 rounded-lg hover:bg-white/10 border border-white/10 font-semibold">
-                          <Download className="w-3 h-3" /> Save PNG
+                          <Download className="w-3 h-3" /> Simpan PNG
                         </a>
                       </div>
                     )}
                 </div>
-                
+
                 <div className="flex-1 rounded-2xl overflow-hidden bg-slate-950/30 relative flex items-center justify-center min-h-[300px] group">
                   {infographic3DData ? (
                       <div className="w-full h-full flex items-center justify-center relative overflow-hidden">
                          <div className="absolute inset-0 bg-slate-950/10 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-10" />
-                         <img src={`data:image/png;base64,${infographic3DData}`} alt="Repository 3D Flow Diagram" className="w-full h-full object-cover animate-in fade-in transition-opacity relative z-20" />
+                         <img src={`data:image/png;base64,${infographic3DData}`} alt="Diagram Alur 3D Repositori" className="w-full h-full object-cover animate-in fade-in transition-opacity relative z-20" />
                       </div>
                   ) : generating3D ? (
                     <div className="flex flex-col items-center justify-center gap-4 p-6 text-center animate-in fade-in">
                          <Loader2 className="w-8 h-8 animate-spin text-fuchsia-500/50" />
-                         <p className="text-fuchsia-300/50 font-mono text-xs animate-pulse">RENDERING HOLOGRAPHIC MODEL...</p>
+                         <p className="text-fuchsia-300/50 font-mono text-xs animate-pulse">MERENDER MODEL HOLOGRAFIK 3D...</p>
                     </div>
                   ) : (
                     <div className="flex flex-col items-center justify-center gap-4 p-6 text-center">
-                        <p className="text-slate-500 font-mono text-xs">Render tabletop perspective?</p>
-                        <button 
+                        <p className="text-slate-500 font-mono text-xs">Buat perspektif miniatur 3D?</p>
+                        <button
                           onClick={handleGenerate3D}
                           className="px-5 py-2 bg-fuchsia-500/10 hover:bg-fuchsia-500/20 text-fuchsia-400 border border-fuchsia-500/30 rounded-xl font-semibold transition-all flex items-center gap-2 font-mono text-sm"
                         >
                           <Sparkles className="w-4 h-4" />
-                          GENERATE_MODEL
+                          BUAT_MODEL_3D
                         </button>
                     </div>
                   )}
@@ -381,34 +380,57 @@ const RepoAnalyzer: React.FC<RepoAnalyzerProps> = ({ onNavigate, history, onAddT
         </div>
       )}
 
-      {/* History Section */}
+      {/* Riwayat Permanen */}
       {history.length > 0 && (
-          <div className="pt-12 border-t border-white/5 animate-in fade-in">
-              <div className="flex items-center gap-2 mb-6 text-slate-400">
-                  <Clock className="w-4 h-4" />
-                  <h3 className="text-sm font-mono uppercase tracking-wider">Recent Blueprints</h3>
-              </div>
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-                  {history.map((item) => (
-                      <button 
-                        key={item.id}
-                        onClick={() => loadFromHistory(item)}
-                        className="group bg-slate-900/50 border border-white/5 hover:border-violet-500/50 rounded-xl overflow-hidden text-left transition-all hover:shadow-neon-violet"
-                      >
-                          <div className="aspect-video relative overflow-hidden bg-slate-950">
-                              <img src={`data:image/png;base64,${item.imageData}`} alt={item.repoName} className="w-full h-full object-cover opacity-70 group-hover:opacity-100 transition-opacity" />
-                              {item.is3D && (
-                                  <div className="absolute top-2 right-2 bg-fuchsia-500/80 text-white text-[10px] font-bold px-1.5 py-0.5 rounded border border-white/10">3D</div>
-                              )}
-                          </div>
-                          <div className="p-3">
-                              <p className="text-xs font-bold text-white truncate font-mono">{item.repoName}</p>
-                              <p className="text-[10px] text-slate-500 mt-1">{item.style}</p>
-                          </div>
-                      </button>
-                  ))}
-              </div>
+        <div className="pt-12 border-t border-white/5 animate-in fade-in">
+          <div className="flex items-center justify-between gap-2 mb-6">
+            <div className="flex items-center gap-2 text-slate-400">
+              <Clock className="w-4 h-4" />
+              <h3 className="text-sm font-mono uppercase tracking-wider">Riwayat Cetak Biru ({history.length})</h3>
+            </div>
+            <button
+              type="button"
+              onClick={onClearHistory}
+              className="text-xs font-mono text-slate-500 hover:text-red-300 inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Hapus Semua
+            </button>
           </div>
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+            {history.map((item) => (
+              <div
+                key={item.id}
+                className="group relative bg-slate-900/50 border border-white/5 hover:border-violet-500/50 rounded-xl overflow-hidden text-left transition-all hover:shadow-neon-violet"
+              >
+                <button
+                  type="button"
+                  onClick={() => loadFromHistory(item)}
+                  className="w-full text-left"
+                >
+                  <div className="aspect-video relative overflow-hidden bg-slate-950">
+                    <img src={`data:image/png;base64,${item.imageData}`} alt={item.repoName} className="w-full h-full object-cover opacity-70 group-hover:opacity-100 transition-opacity" />
+                    {item.is3D && (
+                      <div className="absolute top-2 left-2 bg-fuchsia-500/80 text-white text-[10px] font-bold px-1.5 py-0.5 rounded border border-white/10">3D</div>
+                    )}
+                  </div>
+                  <div className="p-3">
+                    <p className="text-xs font-bold text-white truncate font-mono">{item.repoName}</p>
+                    <p className="text-[10px] text-slate-500 mt-1">{item.style}</p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteHistory(item.id)}
+                  title="Hapus riwayat"
+                  aria-label="Hapus riwayat"
+                  className="absolute top-2 right-2 p-1.5 rounded-lg bg-slate-950/80 text-slate-400 hover:text-red-300 hover:bg-red-500/20 border border-white/10 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
     </div>
   );

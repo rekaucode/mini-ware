@@ -3,23 +3,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   parseRepoInput,
   fetchRepoSnapshot,
   computeComparisonDiff,
+  computeMergedBlueprint,
 } from '../services/githubService';
-import { compareRepositoriesWithAI } from '../services/geminiService';
+import { compareRepositoriesWithAI, generateMergedSkillBlueprint } from '../services/geminiService';
 import {
   RepoSnapshot,
   ComparisonDiffData,
   AIComparisonInsight,
+  AIMergeBlueprint,
   ComparisonHistoryItem,
 } from '../types';
 import { LoadingState } from './LoadingState';
 import CompareOverviewTab from './compare/CompareOverviewTab';
 import CompareDependenciesTab from './compare/CompareDependenciesTab';
 import CompareLayoutTab from './compare/CompareLayoutTab';
+import CompareMergeTab from './compare/CompareMergeTab';
 import {
   GitCompareArrows,
   ArrowLeftRight,
@@ -31,19 +34,28 @@ import {
   Layers,
   Package,
   FolderTree,
+  Combine,
   Download,
   FileText,
   Clock,
   Sparkles,
   Scale,
+  Trash2,
+  RefreshCw,
+  KeyRound,
 } from 'lucide-react';
 
 interface RepoCompareProps {
   history: ComparisonHistoryItem[];
   onAddToHistory: (item: ComparisonHistoryItem) => void;
+  onUpdateHistory: (id: string, patch: Partial<ComparisonHistoryItem>) => void;
+  onDeleteHistory: (id: string) => void;
+  onClearHistory: () => void;
+  onOpenGitHubSettings: () => void;
+  hasGitHubToken: boolean;
 }
 
-type CompareTab = 'overview' | 'dependencies' | 'layout';
+type CompareTab = 'overview' | 'dependencies' | 'layout' | 'merge';
 
 const PRESETS = [
   { label: 'Express vs Fastify', a: 'expressjs/express', b: 'fastify/fastify' },
@@ -112,10 +124,10 @@ const RepoHeaderCard: React.FC<{
           <GitFork className="w-3.5 h-3.5 text-slate-400" /> {formatCount(metadata.forks)}
         </span>
         <span className="inline-flex items-center gap-1 text-slate-400">
-          <Scale className="w-3.5 h-3.5" /> {metadata.license || 'No License'}
+          <Scale className="w-3.5 h-3.5" /> {metadata.license || 'Tanpa Lisensi'}
         </span>
         <span className="text-slate-400">
-          {snapshot.dependencies.length} deps · {snapshot.modules.length} modules
+          {snapshot.dependencies.length} dep · {snapshot.modules.length} modul
         </span>
       </div>
     </div>
@@ -129,19 +141,19 @@ function buildMarkdownReport(
   ai: AIComparisonInsight | null
 ): string {
   const lines: string[] = [
-    `# Repository Comparison: ${a.metadata.fullName} vs ${b.metadata.fullName}`,
+    `# Perbandingan Repositori: ${a.metadata.fullName} vs ${b.metadata.fullName}`,
     '',
-    `Generated on ${new Date().toISOString()}`,
+    `Dibuat pada ${new Date().toISOString()}`,
     '',
   ];
   if (ai) {
-    lines.push('## Executive Summary', '', ai.executiveSummary, '');
+    lines.push('## Ringkasan Eksekutif', '', ai.executiveSummary, '');
     if (ai.recommendation) {
-      lines.push('## Recommendation', '', ai.recommendation, '');
+      lines.push('## Rekomendasi', '', ai.recommendation, '');
     }
     if (ai.stackComparison.length > 0) {
-      lines.push('## Stack Comparison Matrix', '');
-      lines.push(`| Category | ${a.metadata.repo} | ${b.metadata.repo} | Verdict |`);
+      lines.push('## Matriks Perbandingan Stack', '');
+      lines.push(`| Dimensi | ${a.metadata.repo} | ${b.metadata.repo} | Kesimpulan |`);
       lines.push('| --- | --- | --- | --- |');
       ai.stackComparison.forEach(r => {
         lines.push(`| ${r.category} | ${r.repoA} | ${r.repoB} | ${r.verdict} |`);
@@ -150,26 +162,26 @@ function buildMarkdownReport(
     }
   }
   lines.push(
-    '## Metrics',
+    '## Metrik',
     '',
-    `- **Stars**: ${a.metadata.stars} vs ${b.metadata.stars}`,
-    `- **Code Files**: ${a.totalFilteredFiles} vs ${b.totalFilteredFiles}`,
-    `- **Dependencies**: ${a.dependencies.length} vs ${b.dependencies.length} (${diff.sharedDeps.length} shared, ${diff.versionDiffCount} version drift)`,
-    `- **Top-Level Modules**: ${a.modules.length} vs ${b.modules.length} (${diff.sharedModules.length} shared)`,
+    `- **Bintang**: ${a.metadata.stars} vs ${b.metadata.stars}`,
+    `- **File Kode**: ${a.totalFilteredFiles} vs ${b.totalFilteredFiles}`,
+    `- **Dependensi**: ${a.dependencies.length} vs ${b.dependencies.length} (${diff.sharedDeps.length} bersama, ${diff.versionDiffCount} beda versi)`,
+    `- **Modul Utama**: ${a.modules.length} vs ${b.modules.length} (${diff.sharedModules.length} bersama)`,
     '',
-    '## Shared Dependencies with Version Drift',
+    '## Dependensi Bersama dengan Perbedaan Versi',
     ''
   );
   const drifts = diff.sharedDeps.filter(d => !d.sameVersion);
   if (drifts.length === 0) {
-    lines.push('None detected.');
+    lines.push('Tidak ditemukan perbedaan versi.');
   } else {
     drifts.forEach(d => lines.push(`- \`${d.name}\`: ${d.versionA} vs ${d.versionB}`));
   }
-  lines.push('', '## Module Layout Summary', '');
-  lines.push(`- **Shared directories**: ${diff.sharedModules.map(m => m.name).join(', ') || 'None'}`);
-  lines.push(`- **Only in ${a.metadata.repo}**: ${diff.onlyAModules.map(m => m.name).join(', ') || 'None'}`);
-  lines.push(`- **Only in ${b.metadata.repo}**: ${diff.onlyBModules.map(m => m.name).join(', ') || 'None'}`);
+  lines.push('', '## Ringkasan Tata Letak Modul', '');
+  lines.push(`- **Folder bersama**: ${diff.sharedModules.map(m => m.name).join(', ') || 'Tidak ada'}`);
+  lines.push(`- **Hanya di ${a.metadata.repo}**: ${diff.onlyAModules.map(m => m.name).join(', ') || 'Tidak ada'}`);
+  lines.push(`- **Hanya di ${b.metadata.repo}**: ${diff.onlyBModules.map(m => m.name).join(', ') || 'Tidak ada'}`);
   return lines.join('\n');
 }
 
@@ -183,38 +195,81 @@ function downloadFile(filename: string, content: string, mimeType: string) {
   URL.revokeObjectURL(url);
 }
 
-const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) => {
+const RepoCompare: React.FC<RepoCompareProps> = ({
+  history,
+  onAddToHistory,
+  onUpdateHistory,
+  onDeleteHistory,
+  onClearHistory,
+  onOpenGitHubSettings,
+  hasGitHubToken,
+}) => {
   const [inputA, setInputA] = useState('');
   const [inputB, setInputB] = useState('');
   const [includeAI, setIncludeAI] = useState(true);
+  const [forceRefresh, setForceRefresh] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingStage, setLoadingStage] = useState('');
   const [error, setError] = useState<string | null>(null);
 
+  const [currentHistoryId, setCurrentHistoryId] = useState<string | null>(null);
   const [snapshotA, setSnapshotA] = useState<RepoSnapshot | null>(null);
   const [snapshotB, setSnapshotB] = useState<RepoSnapshot | null>(null);
   const [diff, setDiff] = useState<ComparisonDiffData | null>(null);
   const [aiInsight, setAiInsight] = useState<AIComparisonInsight | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiMerge, setAiMerge] = useState<AIMergeBlueprint | null>(null);
+  const [aiMergeLoading, setAiMergeLoading] = useState(false);
+  const [aiMergeError, setAiMergeError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<CompareTab>('overview');
+
+  const mergedBlueprint = useMemo(() => {
+    if (!snapshotA || !snapshotB || !diff) return null;
+    return computeMergedBlueprint(snapshotA, snapshotB, diff);
+  }, [snapshotA, snapshotB, diff]);
 
   const runAIAnalysis = async (
     sA: RepoSnapshot,
     sB: RepoSnapshot,
-    computedDiff: ComparisonDiffData
+    computedDiff: ComparisonDiffData,
+    historyId?: string | null
   ): Promise<AIComparisonInsight | null> => {
     setAiLoading(true);
     setAiError(null);
     try {
       const insight = await compareRepositoriesWithAI(sA, sB, computedDiff);
       setAiInsight(insight);
+      if (historyId) {
+        onUpdateHistory(historyId, { aiInsight: insight });
+      }
       return insight;
     } catch (err: any) {
-      setAiError(err?.message || 'Failed to generate AI comparison brief.');
+      setAiError(err?.message || 'Gagal membuat ringkasan perbandingan AI.');
       return null;
     } finally {
       setAiLoading(false);
+    }
+  };
+
+  const runMergeAI = async (
+    sA: RepoSnapshot,
+    sB: RepoSnapshot,
+    computedDiff: ComparisonDiffData
+  ) => {
+    const mergedData = computeMergedBlueprint(sA, sB, computedDiff);
+    setAiMergeLoading(true);
+    setAiMergeError(null);
+    try {
+      const result = await generateMergedSkillBlueprint(sA, sB, computedDiff, mergedData, 'Indonesian');
+      setAiMerge(result);
+      if (currentHistoryId) {
+        onUpdateHistory(currentHistoryId, { aiMerge: result });
+      }
+    } catch (err: any) {
+      setAiMergeError(err?.message || 'Gagal membuat cetak biru penggabungan AI.');
+    } finally {
+      setAiMergeLoading(false);
     }
   };
 
@@ -230,18 +285,18 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
     const parsedB = parseRepoInput(rawB);
 
     if (!parsedA) {
-      setError('Repository A is invalid. Enter a GitHub URL or "owner/repo".');
+      setError('Repositori A tidak valid. Gunakan URL GitHub atau format "owner/repo".');
       return;
     }
     if (!parsedB) {
-      setError('Repository B is invalid. Enter a GitHub URL or "owner/repo".');
+      setError('Repositori B tidak valid. Gunakan URL GitHub atau format "owner/repo".');
       return;
     }
     if (
       parsedA.owner.toLowerCase() === parsedB.owner.toLowerCase() &&
       parsedA.repo.toLowerCase() === parsedB.repo.toLowerCase()
     ) {
-      setError('Please enter two different GitHub repositories to compare.');
+      setError('Masukkan dua repositori GitHub yang berbeda untuk dibandingkan.');
       return;
     }
 
@@ -250,40 +305,46 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
     setSnapshotB(null);
     setDiff(null);
     setAiInsight(null);
+    setAiMerge(null);
+    setAiMergeError(null);
+    setCurrentHistoryId(null);
     setActiveTab('overview');
 
     try {
-      setLoadingStage('FETCHING REPOSITORIES FROM GITHUB');
+      setLoadingStage('MENGAMBIL DATA KEDUA REPOSITORI');
       const [resA, resB] = await Promise.all([
-        fetchRepoSnapshot(parsedA.owner, parsedA.repo),
-        fetchRepoSnapshot(parsedB.owner, parsedB.repo),
+        fetchRepoSnapshot(parsedA.owner, parsedA.repo, { forceRefresh }),
+        fetchRepoSnapshot(parsedB.owner, parsedB.repo, { forceRefresh }),
       ]);
 
-      setLoadingStage('COMPUTING STACK & DEPENDENCY DIFF');
+      setLoadingStage('MENGHITUNG PERBEDAAN & STRUKTUR');
       const computedDiff = computeComparisonDiff(resA, resB);
+      const newId = `${Date.now()}`;
 
       setSnapshotA(resA);
       setSnapshotB(resB);
       setDiff(computedDiff);
+      setCurrentHistoryId(newId);
       setLoading(false);
 
-      let insight: AIComparisonInsight | null = null;
-      if (includeAI) {
-        insight = await runAIAnalysis(resA, resB, computedDiff);
-      }
-
+      // Simpan langsung ke riwayat permanen agar hasil deterministik selalu tersimpan
       onAddToHistory({
-        id: `${Date.now()}`,
+        id: newId,
         repoAName: resA.metadata.fullName,
         repoBName: resB.metadata.fullName,
         snapshotA: resA,
         snapshotB: resB,
         diff: computedDiff,
-        aiInsight: insight,
+        aiInsight: null,
+        aiMerge: null,
         date: new Date(),
       });
+
+      if (includeAI) {
+        await runAIAnalysis(resA, resB, computedDiff, newId);
+      }
     } catch (err: any) {
-      setError(err?.message || 'Failed to compare repositories. Check both URLs and try again.');
+      setError(err?.message || 'Gagal membandingkan repositori. Periksa kedua tautan lalu coba lagi.');
       setLoading(false);
     } finally {
       setLoadingStage('');
@@ -300,9 +361,11 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
       setSnapshotA(nextA);
       setSnapshotB(nextB);
       setDiff(nextDiff);
-      // Clear previous AI insight since A/B perspective flipped
       setAiInsight(null);
       setAiError(null);
+      setAiMerge(null);
+      setAiMergeError(null);
+      setCurrentHistoryId(null);
     }
   };
 
@@ -320,7 +383,10 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
     setSnapshotB(item.snapshotB);
     setDiff(item.diff);
     setAiInsight(item.aiInsight);
+    setAiMerge(item.aiMerge || null);
+    setCurrentHistoryId(item.id);
     setAiError(null);
+    setAiMergeError(null);
     setError(null);
     setActiveTab('overview');
   };
@@ -333,6 +399,7 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
       repoB: snapshotB.metadata,
       diff,
       aiInsight,
+      aiMerge,
     };
     downloadFile(
       `${snapshotA.metadata.repo}-vs-${snapshotB.metadata.repo}.json`,
@@ -356,26 +423,25 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
       {/* Hero */}
       <div className="text-center max-w-3xl mx-auto space-y-4">
         <h2 className="text-4xl md:text-6xl font-extrabold tracking-tight text-transparent bg-clip-text bg-gradient-to-b from-white via-slate-200 to-slate-500 font-sans leading-tight">
-          Side-by-Side <span className="text-cyan-400">Diff</span>.
+          Bandingkan &amp; <span className="text-cyan-400">Gabungkan</span>.
         </h2>
         <p className="text-slate-400 text-base md:text-lg font-light tracking-wide">
-          Compare two GitHub repositories across technology stack, dependencies, version drift, and module layout.
+          Analisis dua repositori GitHub secara berdampingan dan padukan seluruh skill-nya tanpa kehilangan satu fitur pun.
         </p>
       </div>
 
-      {/* Dual URL Form */}
+      {/* Form Dual URL */}
       <form
         onSubmit={handleCompare}
         className="glass-panel rounded-2xl p-4 md:p-5 space-y-4 max-w-4xl mx-auto"
       >
         <div className="grid grid-cols-1 md:grid-cols-11 gap-3 items-center">
-          {/* Repo A */}
           <div className="md:col-span-5">
             <label
               htmlFor="compare-repo-a"
               className="block text-[10px] font-mono uppercase tracking-wider text-violet-300 mb-1.5"
             >
-              Repository A (URL or owner/repo)
+              Repositori A (URL atau owner/repo)
             </label>
             <input
               id="compare-repo-a"
@@ -387,25 +453,24 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
             />
           </div>
 
-          {/* Swap button */}
           <div className="md:col-span-1 flex justify-center md:pt-5">
             <button
               type="button"
               onClick={handleSwap}
-              title="Swap Repository A and B"
+              title="Tukar posisi Repositori A dan B"
+              aria-label="Tukar posisi Repositori A dan B"
               className="p-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition-all"
             >
               <ArrowLeftRight className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Repo B */}
           <div className="md:col-span-5">
             <label
               htmlFor="compare-repo-b"
               className="block text-[10px] font-mono uppercase tracking-wider text-cyan-300 mb-1.5"
             >
-              Repository B (URL or owner/repo)
+              Repositori B (URL atau owner/repo)
             </label>
             <input
               id="compare-repo-b"
@@ -418,11 +483,11 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
           </div>
         </div>
 
-        {/* Bottom Controls */}
+        {/* Kontrol Bawah */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 mr-1">
-              Try:
+              Contoh:
             </span>
             {PRESETS.map(p => (
               <button
@@ -437,7 +502,17 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-xs font-mono text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={forceRefresh}
+                onChange={e => setForceRefresh(e.target.checked)}
+                className="rounded border-white/20 bg-slate-950 text-cyan-500 focus:ring-cyan-500/40"
+              />
+              <RefreshCw className="w-3.5 h-3.5 text-slate-400" />
+              Muat Ulang
+            </label>
             <label className="inline-flex items-center gap-2 text-xs font-mono text-slate-300 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -446,7 +521,7 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
                 className="rounded border-white/20 bg-slate-950 text-cyan-500 focus:ring-cyan-500/40"
               />
               <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-              AI Brief
+              Ringkasan AI
             </label>
             <button
               type="submit"
@@ -458,42 +533,69 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
               ) : (
                 <GitCompareArrows className="w-4 h-4" />
               )}
-              COMPARE_REPOS
+              BANDINGKAN
             </button>
           </div>
         </div>
       </form>
 
-      {/* Error */}
+      {/* Petunjuk Token GitHub */}
+      {!hasGitHubToken && (
+        <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-slate-900/50 border border-white/10 text-xs font-mono text-slate-400">
+          <span>
+            Mode publik aktif (batas 60 req/jam). Ingin membandingkan <span className="text-slate-200">repo privat</span> atau kuota lebih besar?
+          </span>
+          <button
+            type="button"
+            onClick={onOpenGitHubSettings}
+            className="text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1.5 font-bold"
+          >
+            <KeyRound className="w-3.5 h-3.5" /> Atur Token GitHub
+          </button>
+        </div>
+      )}
+
+      {/* Pesan Error */}
       {error && (
-        <div className="max-w-3xl mx-auto p-4 glass-panel border border-red-500/30 rounded-xl flex items-center gap-3 text-red-400 animate-in fade-in font-mono text-sm">
-          <AlertCircle className="w-5 h-5 shrink-0 text-red-500" />
-          <p>{error}</p>
+        <div className="max-w-3xl mx-auto p-4 glass-panel border border-red-500/30 rounded-xl flex flex-wrap items-center justify-between gap-3 text-red-400 animate-in fade-in font-mono text-sm">
+          <div className="flex items-center gap-3 flex-1 min-w-0">
+            <AlertCircle className="w-5 h-5 shrink-0 text-red-500" />
+            <p>{error}</p>
+          </div>
+          {(error.toLowerCase().includes('token') || error.toLowerCase().includes('rate limit') || error.toLowerCase().includes('privat')) && (
+            <button
+              type="button"
+              onClick={onOpenGitHubSettings}
+              className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-200 text-xs font-bold shrink-0"
+            >
+              Atur Token
+            </button>
+          )}
         </div>
       )}
 
       {/* Loading */}
       {loading && <LoadingState message={loadingStage} type="compare" />}
 
-      {/* Results */}
+      {/* Hasil */}
       {snapshotA && snapshotB && diff && !loading && (
         <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-          {/* Side-by-Side Header Cards */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <RepoHeaderCard snapshot={snapshotA} badge="Repository A" accent="violet" />
-            <RepoHeaderCard snapshot={snapshotB} badge="Repository B" accent="cyan" />
+            <RepoHeaderCard snapshot={snapshotA} badge="Repositori A" accent="violet" />
+            <RepoHeaderCard snapshot={snapshotB} badge="Repositori B" accent="cyan" />
           </div>
 
-          {/* Sub-Navigation & Export Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="glass-panel p-1 rounded-xl inline-flex flex-wrap gap-1">
               {([
-                { id: 'overview', label: 'Overview & Stack', icon: Layers },
-                { id: 'dependencies', label: 'Dependencies', icon: Package },
-                { id: 'layout', label: 'Module Layout', icon: FolderTree },
+                { id: 'overview', label: 'Ringkasan & Stack', icon: Layers },
+                { id: 'dependencies', label: 'Dependensi', icon: Package },
+                { id: 'layout', label: 'Tata Letak Modul', icon: FolderTree },
+                { id: 'merge', label: 'Gabungkan Skill', icon: Combine },
               ] as { id: CompareTab; label: string; icon: React.ElementType }[]).map(tab => {
                 const Icon = tab.icon;
                 const active = activeTab === tab.id;
+                const isMerge = tab.id === 'merge';
                 return (
                   <button
                     key={tab.id}
@@ -501,8 +603,12 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
                     onClick={() => setActiveTab(tab.id)}
                     className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-mono transition-all ${
                       active
-                        ? 'bg-cyan-500/20 text-cyan-100 border border-cyan-500/30'
-                        : 'text-slate-400 hover:text-white border border-transparent hover:bg-white/5'
+                        ? isMerge
+                          ? 'bg-emerald-500/20 text-emerald-100 border border-emerald-500/40'
+                          : 'bg-cyan-500/20 text-cyan-100 border border-cyan-500/30'
+                        : isMerge
+                          ? 'text-emerald-300/90 hover:text-emerald-100 border border-emerald-500/20 bg-emerald-500/5 hover:bg-emerald-500/15'
+                          : 'text-slate-400 hover:text-white border border-transparent hover:bg-white/5'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -518,19 +624,18 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
                 onClick={handleExportMarkdown}
                 className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-mono text-slate-300 hover:text-white flex items-center gap-1.5 transition-colors"
               >
-                <FileText className="w-3.5 h-3.5" /> Export MD
+                <FileText className="w-3.5 h-3.5" /> Ekspor MD
               </button>
               <button
                 type="button"
                 onClick={handleExportJson}
                 className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-mono text-slate-300 hover:text-white flex items-center gap-1.5 transition-colors"
               >
-                <Download className="w-3.5 h-3.5" /> Export JSON
+                <Download className="w-3.5 h-3.5" /> Ekspor JSON
               </button>
             </div>
           </div>
 
-          {/* Active Tab Content */}
           {activeTab === 'overview' && (
             <CompareOverviewTab
               snapshotA={snapshotA}
@@ -539,7 +644,7 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
               aiInsight={aiInsight}
               aiError={aiError}
               aiLoading={aiLoading}
-              onRetryAI={() => runAIAnalysis(snapshotA, snapshotB, diff)}
+              onRetryAI={() => runAIAnalysis(snapshotA, snapshotB, diff, currentHistoryId)}
             />
           )}
           {activeTab === 'dependencies' && (
@@ -558,33 +663,83 @@ const RepoCompare: React.FC<RepoCompareProps> = ({ history, onAddToHistory }) =>
               aiInsight={aiInsight}
             />
           )}
+          {activeTab === 'merge' && mergedBlueprint && (
+            <CompareMergeTab
+              snapshotA={snapshotA}
+              snapshotB={snapshotB}
+              diff={diff}
+              merged={mergedBlueprint}
+              aiMerge={aiMerge}
+              aiMergeLoading={aiMergeLoading}
+              aiMergeError={aiMergeError}
+              onGenerateMergeAI={() => runMergeAI(snapshotA, snapshotB, diff)}
+              hasGitHubToken={hasGitHubToken}
+              onOpenGitHubSettings={onOpenGitHubSettings}
+            />
+          )}
         </div>
       )}
 
-      {/* History */}
+      {/* Riwayat Permanen */}
       {history.length > 0 && (
         <div className="pt-10 border-t border-white/5 space-y-4">
-          <div className="flex items-center gap-2 text-slate-400">
-            <Clock className="w-4 h-4" />
-            <h3 className="text-xs font-mono uppercase tracking-wider">Recent Comparisons</h3>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-slate-400">
+              <Clock className="w-4 h-4" />
+              <h3 className="text-xs font-mono uppercase tracking-wider">
+                Riwayat Perbandingan ({history.length})
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={onClearHistory}
+              className="text-[11px] font-mono text-slate-500 hover:text-red-300 inline-flex items-center gap-1 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Hapus Semua
+            </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {history.map(item => (
-              <button
+              <div
                 key={item.id}
-                type="button"
-                onClick={() => loadFromHistory(item)}
-                className="glass-panel rounded-xl p-4 text-left border border-white/5 hover:border-cyan-500/40 transition-all group"
+                className="glass-panel rounded-xl p-4 border border-white/5 hover:border-cyan-500/40 transition-all group flex items-start justify-between gap-2"
               >
-                <div className="flex items-center gap-2 text-xs font-mono font-bold text-white">
-                  <span className="text-violet-300 truncate">{item.snapshotA.metadata.repo}</span>
-                  <span className="text-slate-500">vs</span>
-                  <span className="text-cyan-300 truncate">{item.snapshotB.metadata.repo}</span>
-                </div>
-                <p className="text-[11px] font-mono text-slate-500 mt-1.5">
-                  {item.diff.sharedDeps.length} shared deps · {item.diff.sharedModules.length} shared modules
-                </p>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => loadFromHistory(item)}
+                  className="text-left flex-1 min-w-0"
+                >
+                  <div className="flex items-center gap-2 text-xs font-mono font-bold text-white">
+                    <span className="text-violet-300 truncate">{item.snapshotA.metadata.repo}</span>
+                    <span className="text-slate-500">vs</span>
+                    <span className="text-cyan-300 truncate">{item.snapshotB.metadata.repo}</span>
+                  </div>
+                  <p className="text-[11px] font-mono text-slate-500 mt-1.5">
+                    {item.diff.sharedDeps.length} dep bersama · {item.diff.sharedModules.length} modul sama
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {item.aiInsight && (
+                      <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">
+                        Cache AI
+                      </span>
+                    )}
+                    {item.aiMerge && (
+                      <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
+                        Cache Merge
+                      </span>
+                    )}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteHistory(item.id)}
+                  title="Hapus riwayat ini"
+                  aria-label="Hapus riwayat ini"
+                  className="p-2 rounded-lg text-slate-600 hover:text-red-400 hover:bg-red-500/10 transition-colors shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
             ))}
           </div>
         </div>

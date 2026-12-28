@@ -9,8 +9,65 @@ import {
   ModuleFolder,
   LanguageStat,
   RepoSnapshot,
-  ComparisonDiffData
+  ComparisonDiffData,
+  MergedDependencyItem,
+  MergedModulePlan,
+  MergedManifestArtifact,
+  MergedBlueprintData,
 } from '../types';
+import {
+  getGitHubToken,
+  getCachedSnapshot,
+  setCachedSnapshot,
+  updateRateLimit,
+  GitHubRateLimitInfo,
+} from './storageService';
+
+function getGitHubHeaders(accept = 'application/vnd.github+json'): Record<string, string> {
+  const { token } = getGitHubToken();
+  const headers: Record<string, string> = { Accept: accept };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+function recordRateLimit(response: Response): void {
+  const limit = Number(response.headers.get('x-ratelimit-limit'));
+  const remaining = Number(response.headers.get('x-ratelimit-remaining'));
+  const resetSec = Number(response.headers.get('x-ratelimit-reset'));
+  if (!Number.isNaN(limit) && limit > 0 && !Number.isNaN(remaining)) {
+    updateRateLimit({
+      limit,
+      remaining,
+      resetAt: !Number.isNaN(resetSec) && resetSec > 0 ? resetSec * 1000 : Date.now() + 3600_000,
+      updatedAt: Date.now(),
+    });
+  }
+}
+
+export async function fetchGitHubRateLimit(): Promise<GitHubRateLimitInfo> {
+  const response = await fetch('https://api.github.com/rate_limit', {
+    headers: getGitHubHeaders(),
+  });
+  recordRateLimit(response);
+  if (response.status === 401) {
+    throw new Error('Token GitHub tidak valid atau sudah kedaluwarsa.');
+  }
+  if (!response.ok) {
+    throw new Error(`Gagal memeriksa kuota GitHub API (HTTP ${response.status}).`);
+  }
+  const data = await response.json();
+  const core = data?.resources?.core || data?.rate;
+  const info: GitHubRateLimitInfo = {
+    limit: Number(core?.limit) || 60,
+    remaining: Number(core?.remaining) || 0,
+    resetAt: (Number(core?.reset) || Math.floor(Date.now() / 1000) + 3600) * 1000,
+    updatedAt: Date.now(),
+  };
+  updateRateLimit(info);
+  return info;
+}
 
 const RELEVANT_FILE_REGEX = /\.(js|jsx|ts|tsx|py|go|rs|java|c|cpp|h|hpp|cs|php|rb|swift|kt|dart|json|yaml|yml|toml|xml|html|css|scss|vue|svelte)$/i;
 
@@ -122,13 +179,277 @@ export function parseRepoInput(input: string): { owner: string; repo: string } |
   return null;
 }
 
+export function sanitizeRepoSlug(input: string): string {
+  return input
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 100);
+}
+
+export function normalizeTargetRepoUrl(input: string): {
+  owner: string;
+  repo: string;
+  cloneUrl: string;
+  htmlUrl: string;
+} | null {
+  const parsed = parseRepoInput(input);
+  if (!parsed) return null;
+  return {
+    owner: parsed.owner,
+    repo: parsed.repo,
+    cloneUrl: `https://github.com/${parsed.owner}/${parsed.repo}.git`,
+    htmlUrl: `https://github.com/${parsed.owner}/${parsed.repo}`,
+  };
+}
+
+export interface CreatedRepoResult {
+  owner: string;
+  repo: string;
+  fullName: string;
+  htmlUrl: string;
+  cloneUrl: string;
+  defaultBranch: string;
+  isPrivate: boolean;
+}
+
+export interface StarterFileInput {
+  path: string;
+  content: string;
+  message: string;
+}
+
+function utf8ToBase64(content: string): string {
+  const bytes = new TextEncoder().encode(content);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export async function createGitHubRepository(params: {
+  name: string;
+  description?: string;
+  isPrivate: boolean;
+}): Promise<CreatedRepoResult> {
+  const { token } = getGitHubToken();
+  if (!token) {
+    throw new Error('Token GitHub belum diatur. Tambahkan token di Pengaturan GitHub terlebih dahulu.');
+  }
+
+  const slug = sanitizeRepoSlug(params.name);
+  if (!slug || !/^[a-zA-Z0-9._-]{1,100}$/.test(slug)) {
+    throw new Error('Nama repositori tidak valid. Gunakan huruf, angka, tanda hubung (-), garis bawah (_), atau titik (.).');
+  }
+
+  const response = await fetch('https://api.github.com/user/repos', {
+    method: 'POST',
+    headers: {
+      ...getGitHubHeaders(),
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      name: slug,
+      description: (params.description || '').trim().slice(0, 350),
+      private: params.isPrivate,
+      auto_init: false,
+    }),
+  });
+  recordRateLimit(response);
+
+  if (response.status === 401) {
+    throw new Error('Token GitHub tidak valid atau sudah kedaluwarsa.');
+  }
+  if (response.status === 403) {
+    throw new Error(
+      'Izin token tidak cukup untuk membuat repositori. Gunakan Fine-grained PAT dengan izin "Administration: Read & write" & "Contents: Read & write", atau Classic token dengan scope "repo".'
+    );
+  }
+  if (response.status === 422) {
+    const errBody = await response.json().catch(() => null);
+    const detail = errBody?.errors?.[0]?.message || errBody?.message || 'Nama repositori sudah digunakan.';
+    throw new Error(`Tidak dapat membuat repositori "${slug}": ${detail}`);
+  }
+  if (!response.ok) {
+    throw new Error(`Gagal membuat repositori di GitHub (HTTP ${response.status}).`);
+  }
+
+  const data = await response.json();
+  const owner = data?.owner?.login || '';
+  const repo = data?.name || slug;
+  const fullName = data?.full_name || `${owner}/${repo}`;
+  return {
+    owner,
+    repo,
+    fullName,
+    htmlUrl: data?.html_url || `https://github.com/${fullName}`,
+    cloneUrl: data?.clone_url || `https://github.com/${fullName}.git`,
+    defaultBranch: data?.default_branch || 'main',
+    isPrivate: Boolean(data?.private),
+  };
+}
+
+export async function uploadStarterFilesToRepo(
+  owner: string,
+  repo: string,
+  branch: string,
+  files: StarterFileInput[],
+  onProgress?: (current: number, total: number, path: string) => void
+): Promise<{ uploaded: string[]; branch: string }> {
+  const { token } = getGitHubToken();
+  if (!token) {
+    throw new Error('Token GitHub belum diatur.');
+  }
+
+  const safeBranch = branch || 'main';
+  const uploaded: string[] = [];
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const cleanPath = file.path.replace(/^\/+/, '');
+    const encodedPath = cleanPath.split('/').map(encodeURIComponent).join('/');
+    onProgress?.(i + 1, files.length, cleanPath);
+
+    // Check existing sha so re-running upload updates files cleanly
+    let existingSha: string | undefined;
+    try {
+      const checkRes = await fetch(
+        `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}?ref=${encodeURIComponent(safeBranch)}`,
+        { headers: getGitHubHeaders() }
+      );
+      recordRateLimit(checkRes);
+      if (checkRes.ok) {
+        const meta = await checkRes.json();
+        if (typeof meta?.sha === 'string') existingSha = meta.sha;
+      }
+    } catch {
+      // Empty repo or new file — proceed without sha
+    }
+
+    const body: Record<string, string> = {
+      message: file.message,
+      content: utf8ToBase64(file.content),
+      branch: safeBranch,
+    };
+    if (existingSha) body.sha = existingSha;
+
+    const putRes = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}`,
+      {
+        method: 'PUT',
+        headers: {
+          ...getGitHubHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      }
+    );
+    recordRateLimit(putRes);
+
+    if (putRes.status === 401) {
+      throw new Error('Token GitHub tidak valid atau sudah kedaluwarsa.');
+    }
+    if (putRes.status === 403 || putRes.status === 404) {
+      const errBody = await putRes.json().catch(() => null);
+      const isWorkflow = cleanPath.startsWith('.github/workflows/');
+      if (isWorkflow) {
+        throw new Error(
+          'Token GitHub belum memiliki izin "workflow". Centang izin "Workflows: Read & write" (Fine-grained) atau scope "workflow" (Classic) lalu coba lagi.'
+        );
+      }
+      const detail = errBody?.message || `HTTP ${putRes.status}`;
+      throw new Error(
+        `Izin token tidak cukup untuk mengunggah "${cleanPath}" (${detail}). Aktifkan "Contents: Read & write" atau scope "repo".`
+      );
+    }
+    if (!putRes.ok) {
+      const errBody = await putRes.json().catch(() => null);
+      const detail = errBody?.message || `HTTP ${putRes.status}`;
+      if (cleanPath.startsWith('.github/workflows/') && detail.toLowerCase().includes('workflow')) {
+        throw new Error(
+          'Token GitHub belum memiliki izin "workflow". Centang izin "Workflows: Read & write" (Fine-grained) atau scope "workflow" (Classic) lalu coba lagi.'
+        );
+      }
+      throw new Error(`Gagal mengunggah "${cleanPath}": ${detail}`);
+    }
+
+    uploaded.push(cleanPath);
+  }
+
+  return { uploaded, branch: safeBranch };
+}
+
+export interface WorkflowRunInfo {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  htmlUrl: string;
+  createdAt: string;
+}
+
+export async function fetchLatestWorkflowRun(
+  owner: string,
+  repo: string
+): Promise<WorkflowRunInfo | null> {
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/runs?per_page=1`,
+      { headers: getGitHubHeaders() }
+    );
+    recordRateLimit(res);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const run = data?.workflow_runs?.[0];
+    if (!run) return null;
+    return {
+      id: Number(run.id),
+      name: run.name || 'Merge & Build APK',
+      status: run.status || 'queued',
+      conclusion: run.conclusion || null,
+      htmlUrl: run.html_url || `https://github.com/${owner}/${repo}/actions`,
+      createdAt: run.created_at || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchRepoFileTree(owner: string, repo: string): Promise<RepoFileTree[]> {
-  // Common default branch names to try
-  const branches = ['main', 'master'];
+  const headers = getGitHubHeaders();
+  let branches = ['main', 'master'];
+
+  // Resolve real default branch when possible (also works for private repos with token)
+  try {
+    const metaRes = await fetch(`https://api.github.com/repos/${owner}/${repo}`, { headers });
+    recordRateLimit(metaRes);
+    if (metaRes.status === 401) {
+      throw new Error('Token GitHub tidak valid atau tidak memiliki izin untuk repositori ini.');
+    }
+    if (metaRes.status === 403 || metaRes.status === 429) {
+      throw new Error(formatRateLimitError(metaRes));
+    }
+    if (metaRes.ok) {
+      const meta = await metaRes.json();
+      if (meta?.default_branch) {
+        branches = Array.from(new Set([meta.default_branch, 'main', 'master']));
+      }
+    }
+  } catch (err: any) {
+    if (err?.message?.includes('rate limit') || err?.message?.includes('Token GitHub')) {
+      throw err;
+    }
+  }
 
   for (const branch of branches) {
     try {
-      const response = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/trees/${branch}?recursive=1`);
+      const response = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+        { headers }
+      );
+      recordRateLimit(response);
 
       if (response.ok) {
         const data = await response.json();
@@ -137,7 +458,6 @@ export async function fetchRepoFileTree(owner: string, repo: string): Promise<Re
           console.warn('Warning: Repository tree is too large and was truncated by GitHub API.');
         }
 
-        // Filter for relevant code and config files to reduce noise for the AI
         return (data.tree || []).filter((item: any) =>
           item.type === 'blob' &&
           item.path.match(/\.(js|jsx|ts|tsx|py|go|rs|java|c|cpp|h|hpp|cs|php|rb|swift|kt|dart|json|yaml|yml|toml|xml|html|css)$/i) &&
@@ -148,12 +468,18 @@ export async function fetchRepoFileTree(owner: string, repo: string): Promise<Re
         );
       }
 
-      // Handle specific GitHub API error codes
+      if (response.status === 401) {
+        throw new Error('Token GitHub tidak valid atau sudah kedaluwarsa.');
+      }
       if (response.status === 403 || response.status === 429) {
-        throw new Error('GitHub API rate limit exceeded. Please try again later (usually resets in an hour).');
+        throw new Error(formatRateLimitError(response));
       }
     } catch (error: any) {
-      if (error.message.includes('rate limit')) {
+      if (
+        error?.message?.includes('rate limit') ||
+        error?.message?.includes('kuota') ||
+        error?.message?.includes('Token GitHub')
+      ) {
         throw error;
       }
       if (branch === branches[branches.length - 1]) {
@@ -162,7 +488,9 @@ export async function fetchRepoFileTree(owner: string, repo: string): Promise<Re
     }
   }
 
-  throw new Error(`Failed to fetch repository. It might be private, non-existent, or using a non-standard default branch (checked: ${branches.join(', ')}).`);
+  throw new Error(
+    `Gagal mengambil repositori "${owner}/${repo}". Mungkin privat (tambahkan Token GitHub di Pengaturan), tidak ditemukan, atau memakai branch default non-standar.`
+  );
 }
 
 function formatRateLimitError(response: Response): string {
@@ -170,15 +498,30 @@ function formatRateLimitError(response: Response): string {
   const reset = response.headers.get('x-ratelimit-reset');
   if (remaining === '0' && reset) {
     const minutes = Math.max(1, Math.ceil((Number(reset) * 1000 - Date.now()) / 60000));
-    return `GitHub API rate limit exceeded. Resets in ~${minutes} minute${minutes === 1 ? '' : 's'}.`;
+    return `Batas rate limit GitHub API tercapai. Reset dalam ~${minutes} menit. Tambahkan Token GitHub di Pengaturan untuk limit 5.000/jam.`;
   }
-  return 'GitHub API rate limit exceeded. Please try again later.';
+  return 'Batas rate limit GitHub API tercapai. Tambahkan Token GitHub di Pengaturan atau coba lagi nanti.';
 }
 
 async function fetchRawFile(owner: string, repo: string, branch: string, filePath: string): Promise<string | null> {
+  const { token } = getGitHubToken();
+  const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
   try {
-    const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
-    const response = await fetch(`https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(branch)}/${encodedPath}`);
+    // Use authenticated Contents API when a token is set so private repos work seamlessly
+    if (token) {
+      const apiRes = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`,
+        { headers: getGitHubHeaders('application/vnd.github.raw+json') }
+      );
+      recordRateLimit(apiRes);
+      if (apiRes.ok) {
+        const text = await apiRes.text();
+        return text.slice(0, 200_000);
+      }
+    }
+    const response = await fetch(
+      `https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(branch)}/${encodedPath}`
+    );
     if (!response.ok) return null;
     const text = await response.text();
     return text.slice(0, 200_000);
@@ -460,17 +803,38 @@ function computeModules(fileTree: RepoFileTree[]): ModuleFolder[] {
     .sort((a, b) => b.fileCount - a.fileCount);
 }
 
-export async function fetchRepoSnapshot(owner: string, repo: string): Promise<RepoSnapshot> {
+export interface FetchSnapshotOptions {
+  forceRefresh?: boolean;
+}
+
+export async function fetchRepoSnapshot(
+  owner: string,
+  repo: string,
+  options: FetchSnapshotOptions = {}
+): Promise<RepoSnapshot> {
+  if (!options.forceRefresh) {
+    const cached = getCachedSnapshot(owner, repo);
+    if (cached) {
+      return cached;
+    }
+  }
+
+  const headers = getGitHubHeaders();
+
   // 1. Fetch repository metadata to resolve the true default branch & stats
-  const metaResponse = await fetch(`https://api.github.com/repos/${owner}/${repo}`);
+  const metaResponse = await fetch(`https://api.github.com/repos/${owner}/${repo}`, { headers });
+  recordRateLimit(metaResponse);
+  if (metaResponse.status === 401) {
+    throw new Error('Token GitHub tidak valid atau tidak memiliki izin untuk membaca repositori ini.');
+  }
   if (metaResponse.status === 403 || metaResponse.status === 429) {
     throw new Error(formatRateLimitError(metaResponse));
   }
   if (metaResponse.status === 404) {
-    throw new Error(`Repository "${owner}/${repo}" was not found or is private.`);
+    throw new Error(`Repositori "${owner}/${repo}" tidak ditemukan atau bersifat privat (atur Token GitHub di Pengaturan).`);
   }
   if (!metaResponse.ok) {
-    throw new Error(`Failed to load metadata for "${owner}/${repo}" (HTTP ${metaResponse.status}).`);
+    throw new Error(`Gagal memuat metadata untuk "${owner}/${repo}" (HTTP ${metaResponse.status}).`);
   }
 
   const metaJson = await metaResponse.json();
@@ -489,6 +853,7 @@ export async function fetchRepoSnapshot(owner: string, repo: string): Promise<Re
     topics: Array.isArray(metaJson.topics) ? metaJson.topics.slice(0, 8) : [],
     updatedAt: metaJson.updated_at || '',
     htmlUrl: metaJson.html_url || `https://github.com/${owner}/${repo}`,
+    isPrivate: Boolean(metaJson.private),
   };
 
   // 2. Fetch full recursive git tree
@@ -499,7 +864,11 @@ export async function fetchRepoSnapshot(owner: string, repo: string): Promise<Re
   let treeOk = false;
 
   for (const branch of branchCandidates) {
-    const treeRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
+    const treeRes = await fetch(
+      `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+      { headers }
+    );
+    recordRateLimit(treeRes);
     if (treeRes.ok) {
       const treeJson = await treeRes.json();
       rawTree = Array.isArray(treeJson.tree) ? treeJson.tree : [];
@@ -508,13 +877,16 @@ export async function fetchRepoSnapshot(owner: string, repo: string): Promise<Re
       treeOk = true;
       break;
     }
+    if (treeRes.status === 401) {
+      throw new Error('Token GitHub tidak valid atau sudah kedaluwarsa.');
+    }
     if (treeRes.status === 403 || treeRes.status === 429) {
       throw new Error(formatRateLimitError(treeRes));
     }
   }
 
   if (!treeOk) {
-    throw new Error(`Could not fetch file tree for "${owner}/${repo}".`);
+    throw new Error(`Tidak dapat mengambil struktur file untuk "${owner}/${repo}".`);
   }
 
   metadata.defaultBranch = resolvedBranch;
@@ -615,7 +987,7 @@ export async function fetchRepoSnapshot(owner: string, repo: string): Promise<Re
   const languageBreakdown = computeLanguageBreakdown(fileTree);
   const modules = computeModules(fileTree);
 
-  return {
+  const snapshot: RepoSnapshot = {
     metadata,
     fileTree,
     totalFilteredFiles: fileTree.length,
@@ -629,6 +1001,8 @@ export async function fetchRepoSnapshot(owner: string, repo: string): Promise<Re
     hasDocker,
     hasCi,
   };
+  setCachedSnapshot(owner, repo, snapshot);
+  return snapshot;
 }
 
 export function computeComparisonDiff(a: RepoSnapshot, b: RepoSnapshot): ComparisonDiffData {
@@ -749,5 +1123,339 @@ export function computeComparisonDiff(a: RepoSnapshot, b: RepoSnapshot): Compari
     sharedConfigs,
     onlyAConfigs,
     onlyBConfigs,
+  };
+}
+
+function parseSemverParts(version: string): number[] | null {
+  const cleaned = version.replace(/^[^0-9]*/, '').split(/[-+\s]/)[0];
+  if (!cleaned || !/^\d+(\.\d+){0,2}$/.test(cleaned)) return null;
+  const parts = cleaned.split('.').map(n => parseInt(n, 10));
+  while (parts.length < 3) parts.push(0);
+  return parts;
+}
+
+function pickHigherVersion(verA: string, verB: string): {
+  chosen: string;
+  alt?: string;
+  conflictStatus: 'none' | 'aligned' | 'review';
+  note: string;
+} {
+  const normA = verA.replace(/[\^~]/g, '').trim();
+  const normB = verB.replace(/[\^~]/g, '').trim();
+  if (normA === normB) {
+    return { chosen: verA, conflictStatus: 'none', note: 'Identical version in both repos' };
+  }
+  const pA = parseSemverParts(verA);
+  const pB = parseSemverParts(verB);
+  if (pA && pB) {
+    for (let i = 0; i < 3; i++) {
+      if (pA[i] !== pB[i]) {
+        const aWins = pA[i] > pB[i];
+        const majorDiff = i === 0;
+        return {
+          chosen: aWins ? verA : verB,
+          alt: aWins ? verB : verA,
+          conflictStatus: majorDiff ? 'review' : 'aligned',
+          note: majorDiff
+            ? `Major drift (${verA} vs ${verB}) — selected higher, verify compatibility adapter`
+            : `Aligned to newer ${aWins ? 'A' : 'B'} version (${aWins ? verA : verB})`,
+        };
+      }
+    }
+    return { chosen: verA, alt: verB, conflictStatus: 'aligned', note: `Aligned (${verA} / ${verB})` };
+  }
+  return {
+    chosen: verA,
+    alt: verB,
+    conflictStatus: 'review',
+    note: `Non-standard ranges (${verA} vs ${verB}) — keep dual-check during merge`,
+  };
+}
+
+function detectEcosystem(manifestSources: string[]): string {
+  const lower = manifestSources.map(s => s.toLowerCase());
+  if (lower.some(s => s.endsWith('package.json'))) return 'node';
+  if (lower.some(s => s.endsWith('requirements.txt') || s.endsWith('pyproject.toml'))) return 'python';
+  if (lower.some(s => s.endsWith('go.mod'))) return 'go';
+  if (lower.some(s => s.endsWith('cargo.toml'))) return 'rust';
+  if (lower.some(s => s.endsWith('composer.json'))) return 'php';
+  if (lower.some(s => s.endsWith('pubspec.yaml'))) return 'dart';
+  return 'generic';
+}
+
+export function computeMergedBlueprint(
+  a: RepoSnapshot,
+  b: RepoSnapshot,
+  diff: ComparisonDiffData
+): MergedBlueprintData {
+  const ecoA = detectEcosystem(a.manifestSources);
+  const ecoB = detectEcosystem(b.manifestSources);
+  const isPolyglot = ecoA !== 'generic' && ecoB !== 'generic' && ecoA !== ecoB;
+
+  // 1. Lossless union of dependencies (preserve 100% of A and B)
+  const mergedDeps: MergedDependencyItem[] = [];
+
+  // Shared deps with smart resolution
+  for (const s of diff.sharedDeps) {
+    const res = pickHigherVersion(s.versionA, s.versionB);
+    const chosenSource: DependencyEntry['source'] =
+      s.sourceA !== 'devDependencies' ? s.sourceA : s.sourceB;
+    mergedDeps.push({
+      name: s.name,
+      version: res.chosen,
+      altVersion: res.alt,
+      source: chosenSource,
+      manifest: isPolyglot ? `${ecoA}+${ecoB}` : (a.manifestSources[0] || b.manifestSources[0] || 'manifest'),
+      origin: 'shared',
+      conflictStatus: res.conflictStatus,
+      resolutionNote: res.note,
+    });
+  }
+
+  for (const d of diff.onlyADeps) {
+    mergedDeps.push({
+      name: d.name,
+      version: d.version,
+      source: d.source,
+      manifest: d.manifest,
+      origin: 'A',
+      conflictStatus: 'none',
+      resolutionNote: `Preserved from ${a.metadata.repo}`,
+    });
+  }
+
+  for (const d of diff.onlyBDeps) {
+    mergedDeps.push({
+      name: d.name,
+      version: d.version,
+      source: d.source,
+      manifest: d.manifest,
+      origin: 'B',
+      conflictStatus: 'none',
+      resolutionNote: `Preserved from ${b.metadata.repo}`,
+    });
+  }
+
+  mergedDeps.sort((x, y) => {
+    const rank = (c: MergedDependencyItem['conflictStatus']) => (c === 'review' ? 0 : c === 'aligned' ? 1 : 2);
+    return rank(x.conflictStatus) - rank(y.conflictStatus) || x.name.localeCompare(y.name);
+  });
+
+  // 2. Lossless union of modules / top-level layout
+  const mergedModules: MergedModulePlan[] = [];
+  const slugA = a.metadata.repo.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 18) || 'repo-a';
+  const slugB = b.metadata.repo.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 18) || 'repo-b';
+
+  for (const sm of diff.sharedModules) {
+    const extSet = Array.from(new Set([...sm.extensionsA, ...sm.extensionsB])).slice(0, 5);
+    const isRoot = sm.name === '(root)';
+    mergedModules.push({
+      name: sm.name,
+      targetPath: isRoot ? '/' : `${sm.name}/`,
+      origin: 'merged',
+      fileCountA: sm.countA,
+      fileCountB: sm.countB,
+      extensions: extSet,
+      collisionStrategy: isRoot
+        ? 'Unify root entry configs; keep unique scripts/files from both repos'
+        : isPolyglot
+          ? `Namespace cleanly as ${sm.name}/${slugA}/ and ${sm.name}/${slugB}/ with shared bridge`
+          : `Merge non-conflicting files in ${sm.name}/; isolate colliding filenames under ${slugA}/ & ${slugB}/`,
+    });
+  }
+
+  for (const mA of diff.onlyAModules) {
+    mergedModules.push({
+      name: mA.name,
+      targetPath: mA.path,
+      origin: 'A',
+      fileCountA: mA.fileCount,
+      fileCountB: 0,
+      extensions: mA.extensions,
+      collisionStrategy: `Preserve directly from ${a.metadata.repo} (no conflict)`,
+    });
+  }
+
+  for (const mB of diff.onlyBModules) {
+    mergedModules.push({
+      name: mB.name,
+      targetPath: mB.path,
+      origin: 'B',
+      fileCountA: 0,
+      fileCountB: mB.fileCount,
+      extensions: mB.extensions,
+      collisionStrategy: `Preserve directly from ${b.metadata.repo} (no conflict)`,
+    });
+  }
+
+  mergedModules.sort((x, y) => (y.fileCountA + y.fileCountB) - (x.fileCountA + x.fileCountB));
+
+  // 3. All languages & configs union
+  const allLanguages = Array.from(
+    new Set([
+      ...(a.metadata.language ? [a.metadata.language] : []),
+      ...(b.metadata.language ? [b.metadata.language] : []),
+      ...diff.languageComparison.slice(0, 12).map(l => l.label),
+    ])
+  );
+
+  const allConfigs: MergedBlueprintData['allConfigs'] = [
+    ...diff.sharedConfigs.map(name => ({ name, origin: 'shared' as const })),
+    ...diff.onlyAConfigs.map(name => ({ name, origin: 'A' as const })),
+    ...diff.onlyBConfigs.map(name => ({ name, origin: 'B' as const })),
+  ];
+
+  // 4. Generate ready-to-use merged manifest artifacts
+  const manifests: MergedManifestArtifact[] = [];
+  const mergedName = `${slugA}-${slugB}-unified`;
+
+  const hasNodeDeps =
+    ecoA === 'node' ||
+    ecoB === 'node' ||
+    mergedDeps.some(d => d.manifest.toLowerCase().endsWith('package.json'));
+  const hasPythonDeps = mergedDeps.some(d => d.source === 'requirements');
+  const hasGoDeps = mergedDeps.some(d => d.source === 'go');
+  const hasRustDeps = mergedDeps.some(d => d.source === 'cargo');
+
+  if (hasNodeDeps) {
+    const deps: Record<string, string> = {};
+    const devDeps: Record<string, string> = {};
+    const peerDeps: Record<string, string> = {};
+    const isNonNodeManifest = (m: string) => {
+      const low = m.toLowerCase();
+      return (
+        low.endsWith('pyproject.toml') ||
+        low.endsWith('requirements.txt') ||
+        low.endsWith('cargo.toml') ||
+        low.endsWith('go.mod') ||
+        low.endsWith('composer.json') ||
+        low.endsWith('pubspec.yaml')
+      );
+    };
+    for (const d of mergedDeps) {
+      if (isNonNodeManifest(d.manifest)) continue;
+      if (d.source === 'requirements' || d.source === 'go' || d.source === 'cargo' || d.source === 'composer' || d.source === 'other') continue;
+      if (d.source === 'devDependencies') {
+        devDeps[d.name] = d.version;
+      } else if (d.source === 'peerDependencies') {
+        peerDeps[d.name] = d.version;
+      } else {
+        deps[d.name] = d.version;
+      }
+    }
+    const pkgObj: Record<string, any> = {
+      name: mergedName,
+      version: '1.0.0',
+      private: true,
+      description: `Unified lossless merge of ${a.metadata.fullName} and ${b.metadata.fullName}`,
+      dependencies: Object.fromEntries(Object.entries(deps).sort(([k1], [k2]) => k1.localeCompare(k2))),
+      devDependencies: Object.fromEntries(Object.entries(devDeps).sort(([k1], [k2]) => k1.localeCompare(k2))),
+    };
+    if (Object.keys(peerDeps).length > 0) {
+      pkgObj.peerDependencies = Object.fromEntries(Object.entries(peerDeps).sort(([k1], [k2]) => k1.localeCompare(k2)));
+    }
+    manifests.push({
+      filename: isPolyglot ? `services/node-app/package.json` : 'package.json',
+      language: 'json',
+      content: JSON.stringify(pkgObj, null, 2),
+      note: `Combines ${Object.keys(deps).length} runtime + ${Object.keys(devDeps).length} dev dependencies with zero omissions.`,
+    });
+  }
+
+  if (hasPythonDeps) {
+    const pyLines = mergedDeps
+      .filter(d => d.source === 'requirements')
+      .map(d => {
+        const ver = d.version && d.version !== '*' ? d.version : '';
+        const comment = d.altVersion ? `  # alt: ${d.altVersion} (${d.origin})` : `  # from: ${d.origin}`;
+        return `${d.name}${ver}${comment}`;
+      });
+    manifests.push({
+      filename: isPolyglot ? `services/python-core/requirements.txt` : 'requirements.txt',
+      language: 'text',
+      content: [`# Unified Python dependencies (${a.metadata.fullName} + ${b.metadata.fullName})`, ...pyLines].join('\n'),
+      note: `Preserves all ${pyLines.length} Python dependencies in one manifest.`,
+    });
+  }
+
+  if (hasGoDeps) {
+    const goLines = mergedDeps
+      .filter(d => d.source === 'go')
+      .map(d => `\t${d.name} ${d.version}`);
+    manifests.push({
+      filename: isPolyglot ? `services/go-engine/go.mod` : 'go.mod',
+      language: 'text',
+      content: [`module ${mergedName}`, '', 'require (', ...goLines, ')'].join('\n'),
+      note: `Preserves all ${goLines.length} Go modules.`,
+    });
+  }
+
+  if (hasRustDeps) {
+    const rustLines = mergedDeps
+      .filter(d => d.source === 'cargo')
+      .map(d => `${d.name} = "${d.version}"`);
+    manifests.push({
+      filename: isPolyglot ? `services/rust-core/Cargo.toml` : 'Cargo.toml',
+      language: 'toml',
+      content: [`[package]`, `name = "${mergedName}"`, `version = "0.1.0"`, '', '[dependencies]', ...rustLines].join('\n'),
+      note: `Preserves all ${rustLines.length} Rust crates.`,
+    });
+  }
+
+  if (isPolyglot) {
+    manifests.push({
+      filename: 'workspace.layout.yaml',
+      language: 'yaml',
+      content: [
+        `# Polyglot Unified Monorepo Strategy`,
+        `name: ${mergedName}`,
+        `strategy: multi-service-monorepo`,
+        `services:`,
+        `  - name: ${slugA}`,
+        `    ecosystem: ${ecoA}`,
+        `    source: ${a.metadata.fullName}`,
+        `    path: ./services/${slugA}`,
+        `  - name: ${slugB}`,
+        `    ecosystem: ${ecoB}`,
+        `    source: ${b.metadata.fullName}`,
+        `    path: ./services/${slugB}`,
+        `  - name: integration-bridge`,
+        `    role: API Gateway / Shared Contract / Event Bus`,
+        `    path: ./packages/bridge`,
+      ].join('\n'),
+      note: `Both ecosystems (${ecoA.toUpperCase()} + ${ecoB.toUpperCase()}) run side-by-side without limiting either repo's capabilities.`,
+    });
+  }
+
+  // Exact retention verification
+  const countUniqueByName = (deps: { name: string }[]) => new Set(deps.map(d => d.name.toLowerCase())).size;
+  const totalUniqueA = countUniqueByName(a.dependencies);
+  const totalUniqueB = countUniqueByName(b.dependencies);
+  const mergedNameSet = new Set(mergedDeps.map(d => d.name.toLowerCase()));
+  const preservedA = Array.from(new Set(a.dependencies.map(d => d.name.toLowerCase()))).filter(n => mergedNameSet.has(n)).length;
+  const preservedB = Array.from(new Set(b.dependencies.map(d => d.name.toLowerCase()))).filter(n => mergedNameSet.has(n)).length;
+
+  return {
+    allLanguages,
+    allConfigs,
+    hasTests: a.hasTests || b.hasTests,
+    hasDocker: a.hasDocker || b.hasDocker,
+    hasCi: a.hasCi || b.hasCi,
+    isPolyglot,
+    mergedDeps,
+    depConflictCount: mergedDeps.filter(d => d.conflictStatus !== 'none').length,
+    mergedModules,
+    moduleCollisionCount: diff.sharedModules.length,
+    manifests,
+    retentionStats: {
+      depsAPreserved: preservedA,
+      depsATotal: totalUniqueA,
+      depsBPreserved: preservedB,
+      depsBTotal: totalUniqueB,
+      modulesAPreserved: a.modules.length,
+      modulesATotal: a.modules.length,
+      modulesBPreserved: b.modules.length,
+      modulesBTotal: b.modules.length,
+    },
   };
 }

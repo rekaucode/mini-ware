@@ -77,12 +77,12 @@ const ModuleExplorerColumn: React.FC<{
           {title}
         </h4>
         <span className="text-[10px] font-mono text-slate-400 shrink-0">
-          {visibleModules.length} folders
+          {visibleModules.length} folder
         </span>
       </div>
       <div className="max-h-[460px] overflow-y-auto divide-y divide-white/5 font-mono text-xs">
         {visibleModules.length === 0 ? (
-          <p className="p-6 text-center text-slate-500">No matching modules.</p>
+          <p className="p-6 text-center text-slate-500">Tidak ada modul yang cocok.</p>
         ) : (
           visibleModules.map(mod => {
             const isShared = sharedNames.has(mod.name.toLowerCase());
@@ -116,7 +116,7 @@ const ModuleExplorerColumn: React.FC<{
                           : badgeUnique
                       }`}
                     >
-                      {isShared ? 'Shared' : 'Unique'}
+                      {isShared ? 'Bersama' : 'Unik'}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -138,7 +138,7 @@ const ModuleExplorerColumn: React.FC<{
                     ))}
                     {files.length > previewFiles.length && (
                       <p className="text-[10px] text-slate-600 pt-1">
-                        +{files.length - previewFiles.length} more files...
+                        +{files.length - previewFiles.length} file lainnya...
                       </p>
                     )}
                   </div>
@@ -172,23 +172,22 @@ const CompareLayoutTab: React.FC<CompareLayoutTabProps> = ({
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
-      {/* AI Layout Pattern Comparison */}
       {aiInsight && (
         <div className="glass-panel rounded-2xl p-6 space-y-4 border border-cyan-500/20">
           <div className="flex items-center gap-2 text-cyan-300 font-mono text-xs uppercase tracking-wider font-bold">
             <Sparkles className="w-4 h-4" />
-            Architectural Layout Patterns
+            Pola Tata Letak Arsitektur
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="rounded-xl bg-violet-500/5 border border-violet-500/20 p-4">
               <p className="text-[10px] font-mono uppercase tracking-wider text-violet-300 mb-1.5">
-                {snapshotA.metadata.repo} Pattern
+                Pola {snapshotA.metadata.repo}
               </p>
               <p className="text-sm text-slate-200 leading-relaxed">{aiInsight.layoutComparison.patternA}</p>
             </div>
             <div className="rounded-xl bg-cyan-500/5 border border-cyan-500/20 p-4">
               <p className="text-[10px] font-mono uppercase tracking-wider text-cyan-300 mb-1.5">
-                {snapshotB.metadata.repo} Pattern
+                Pola {snapshotB.metadata.repo}
               </p>
               <p className="text-sm text-slate-200 leading-relaxed">{aiInsight.layoutComparison.patternB}</p>
             </div>
@@ -206,12 +205,11 @@ const CompareLayoutTab: React.FC<CompareLayoutTabProps> = ({
         </div>
       )}
 
-      {/* Shared Module Size Comparison */}
       {diff.sharedModules.length > 0 && (
         <div className="glass-panel rounded-2xl p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-white">
-              Shared Top-Level Directories ({diff.sharedModules.length})
+              Direktori Utama Bersama ({diff.sharedModules.length})
             </h4>
             <div className="flex items-center gap-4 text-[10px] font-mono">
               <span className="text-violet-300">● {snapshotA.metadata.repo}</span>
@@ -233,7 +231,7 @@ const CompareLayoutTab: React.FC<CompareLayoutTabProps> = ({
                       />
                     </div>
                     <span className="w-16 text-right text-[11px] font-mono text-violet-300">
-                      {mod.countA} files
+                      {mod.countA} file
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -244,7 +242,7 @@ const CompareLayoutTab: React.FC<CompareLayoutTabProps> = ({
                       />
                     </div>
                     <span className="w-16 text-right text-[11px] font-mono text-cyan-300">
-                      {mod.countB} files
+                      {mod.countB} file
                     </span>
                   </div>
                 </div>
@@ -254,10 +252,9 @@ const CompareLayoutTab: React.FC<CompareLayoutTabProps> = ({
         </div>
       )}
 
-      {/* Search bar for Dual Explorer */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">
-          Side-by-Side Module Explorer
+          Penjelajah Modul Berdampingan
         </h4>
         <div className="relative min-w-[240px]">
           <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -265,13 +262,12 @@ const CompareLayoutTab: React.FC<CompareLayoutTabProps> = ({
             type="text"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="Search folders or files..."
+            placeholder="Cari folder atau file..."
             className="w-full bg-slate-950/60 border border-white/10 rounded-lg pl-9 pr-3 py-1.5 text-xs font-mono text-white placeholder:text-slate-600 focus:ring-1 focus:ring-cyan-500/50 focus:border-cyan-500/50 outline-none"
           />
         </div>
       </div>
 
-      {/* Dual Interactive Explorers */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <ModuleExplorerColumn
           title={`${snapshotA.metadata.fullName} (A)`}
